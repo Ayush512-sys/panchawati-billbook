@@ -40,3 +40,8 @@ scratch/
 
 # Executables
 *.exe
+
+# Environment files
+.env
+.env.*
+!.env.example
