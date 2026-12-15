@@ -5,6 +5,8 @@ interface User {
   name: string;
   email: string;
   role: string;
+  location_id?: number | null;
+  location_name?: string | null;
 }
 
 interface AuthState {

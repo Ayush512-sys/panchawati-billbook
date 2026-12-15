@@ -1,8 +1,8 @@
 import { useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, Link } from 'react-router-dom';
 import { useAuthStore } from '../store/useAuthStore';
 import { api } from '../api';
-import { Loader2, AlertCircle, KeyRound, UserCheck } from 'lucide-react';
+import { Loader2, AlertCircle, UserCheck, Smartphone } from 'lucide-react';
 
 export default function Login() {
   const [email, setEmail] = useState('');
@@ -25,7 +25,11 @@ export default function Login() {
     try {
       const { data } = await api.post('/auth/login', { email: email.trim(), password });
       login(data.user, data.token);
-      navigate('/');
+      if (data.user?.role !== 'Admin') {
+        navigate('/worker');
+      } else {
+        navigate('/');
+      }
     } catch (err: any) {
       console.error('Login failed:', err);
       if (err.response?.data?.message) {
@@ -48,7 +52,7 @@ export default function Login() {
             PB
           </div>
           <h3 className="text-xl font-bold text-gray-900 dark:text-white">Panchawati BillBook</h3>
-          <p className="text-xs text-gray-500 dark:text-zinc-400">Inventory & Billing Management System</p>
+          <p className="text-xs text-gray-500 dark:text-zinc-400">Owner & Main Billing Portal</p>
         </div>
 
         <form onSubmit={handleSubmit} className="flex flex-col space-y-4 px-6 py-6">
@@ -68,7 +72,7 @@ export default function Login() {
               required
               autoFocus
               autoComplete="username"
-              placeholder="e.g. admin or admin@panchawati.com"
+              placeholder="e.g. admin or worker1"
               className="block w-full rounded-lg border border-gray-300 px-3.5 py-2.5 text-sm placeholder-gray-400 shadow-sm focus:border-indigo-600 focus:outline-none focus:ring-1 focus:ring-indigo-600 dark:border-zinc-700 dark:bg-zinc-800 dark:text-white"
               value={email}
               onChange={(e) => {
@@ -112,7 +116,7 @@ export default function Login() {
           </button>
 
           {/* Quick Auto-Fill Admin Helper */}
-          <div className="pt-2 border-t border-gray-100 dark:border-zinc-800 text-center">
+          <div className="pt-2 border-t border-gray-100 dark:border-zinc-800 flex flex-col items-center space-y-2.5">
             <button
               type="button"
               onClick={handleFillDemo}
@@ -121,6 +125,14 @@ export default function Login() {
               <UserCheck className="w-3.5 h-3.5 mr-1" />
               Fill Admin Credentials (admin / admin123)
             </button>
+
+            <Link
+              to="/worker/login"
+              className="w-full py-2.5 px-3 rounded-lg bg-emerald-50 dark:bg-emerald-950/30 border border-emerald-200 dark:border-emerald-800/50 text-emerald-700 dark:text-emerald-400 text-xs font-bold flex items-center justify-center hover:bg-emerald-100 dark:hover:bg-emerald-900/40 transition-colors"
+            >
+              <Smartphone className="w-4 h-4 mr-1.5" />
+              Shop Worker? Open Worker App Login &rarr;
+            </Link>
           </div>
         </form>
       </div>

@@ -37,9 +37,9 @@ export const deleteCategory = async (req: Request, res: Response) => {
   } catch (error) { res.status(500).json({ error }); }
 };
 
-// --- Locations (Warehouses) ---
+// --- Locations (Warehouses / Branches) ---
 export const getLocations = async (req: Request, res: Response) => {
-  const locations = await prisma.location.findMany();
+  const locations = await prisma.location.findMany({ orderBy: { id: 'asc' } });
   res.json(locations);
 };
 export const createLocation = async (req: Request, res: Response) => {
@@ -47,6 +47,20 @@ export const createLocation = async (req: Request, res: Response) => {
     const location = await prisma.location.create({ data: req.body });
     res.status(201).json(location);
   } catch (error) { res.status(500).json({ error }); }
+};
+export const updateLocation = async (req: Request, res: Response) => {
+  try {
+    const id = parseInt(req.params.id as string, 10);
+    const { name, type } = req.body;
+    const location = await prisma.location.update({
+      where: { id },
+      data: {
+        ...(name ? { name: name.trim() } : {}),
+        ...(type ? { type: type.trim() } : {})
+      }
+    });
+    res.json(location);
+  } catch (error: any) { res.status(500).json({ error: error.message || error }); }
 };
 
 // --- Products ---

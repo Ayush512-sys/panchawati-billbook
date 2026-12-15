@@ -13,7 +13,9 @@ model User {
   name          String
   email         String   @unique
   password_hash String
-  role          String   @default("Staff") // Admin or Staff
+  role          String   @default("Staff") // Admin, Worker, or Staff
+  location_id   Int?
+  location      Location? @relation(fields: [location_id], references: [id])
   created_at    DateTime @default(now())
   updated_at    DateTime @updatedAt
 
@@ -78,6 +80,8 @@ model Location {
   type          String         @default("Main Shop")
   inventory     Inventory[]
   stock_history StockHistory[]
+  users         User[]
+  invoices      Invoice[]
 }
 
 model Product {
@@ -127,15 +131,16 @@ model StockHistory {
   id             Int      @id @default(autoincrement())
   product_id     Int
   location_id    Int
-  action         String // "Added", "Sold", "Returned", "Damaged", "Adjusted"
+  action         String // "Added", "Sold", "Returned", "Damaged", "Adjusted", "Increase", "Decrease"
   quantity       Int
   previous_qty   Int
   new_qty        Int
   user_id        Int
-  reference_type String? // "Invoice", "PurchaseBill", "Adjustment", "Mobile Scan"
+  reference_type String? // "Invoice", "PurchaseBill", "Adjustment", "Mobile Scan", "Worker Scan", "Worker Sale"
   reference_id   Int?
   device_type    String? // e.g. "Mobile Browser - iPhone"
   geo_location   String? // e.g. "Lat: 28.6139, Long: 77.2090"
+  notes          String?
   date           DateTime @default(now())
 
   product  Product  @relation(fields: [product_id], references: [id])
@@ -148,6 +153,8 @@ model Invoice {
   invoice_number String        @unique
   customer_id    Int
   customer       Customer      @relation(fields: [customer_id], references: [id])
+  location_id    Int?
+  location       Location?     @relation(fields: [location_id], references: [id])
   date           DateTime      @default(now())
   total_items    Int
   total_qty      Int

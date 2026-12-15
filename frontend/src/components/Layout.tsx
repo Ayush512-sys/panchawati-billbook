@@ -3,7 +3,7 @@ import { useState, useEffect } from 'react';
 import { useAuthStore } from '../store/useAuthStore';
 import { useSyncStore } from '../utils/offlineSync';
 import { useDataStore } from '../store/useDataStore';
-import { Package, LayoutDashboard, Users, FileText, Settings, LogOut, ScanLine, Menu, X, Receipt, RefreshCw, CloudOff } from 'lucide-react';
+import { Package, LayoutDashboard, Users, FileText, Settings, LogOut, ScanLine, Menu, X, Receipt, RefreshCw, CloudOff, Activity } from 'lucide-react';
 import { MobileScanner } from './scanner/MobileScanner';
 
 export default function Layout() {
@@ -22,6 +22,11 @@ export default function Layout() {
 
   if (!user) {
     return <Navigate to="/login" replace />;
+  }
+
+  // Strictly isolate non-Admin users (Workers / Staff) to the Worker Scanner Portal
+  if (user.role !== 'Admin') {
+    return <Navigate to="/worker" replace />;
   }
 
   const renderSyncPill = () => (
@@ -118,6 +123,12 @@ export default function Layout() {
               </Link>
             </li>
             <li>
+              <Link to="/worker-activity" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 dark:text-emerald-400 dark:bg-emerald-950/30 dark:hover:bg-emerald-900/40">
+                <Activity className="mr-3 h-5 w-5 text-emerald-600 dark:text-emerald-400" />
+                Worker Activity
+              </Link>
+            </li>
+            <li>
               <Link to="/employees" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-gray-700 hover:text-gray-900 hover:bg-gray-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white">
                 <Users className="mr-3 h-5 w-5 text-gray-400" />
                 Employees
@@ -207,6 +218,10 @@ export default function Layout() {
                   <Link to="/reports" onClick={() => setIsMobileMenuOpen(false)} className="group flex items-center px-2 py-2 text-base font-medium rounded-md text-gray-900 hover:bg-gray-50 hover:text-gray-900 dark:text-zinc-100 dark:hover:bg-zinc-800">
                     <FileText className="mr-4 h-6 w-6 text-gray-400 group-hover:text-gray-500" />
                     Reports
+                  </Link>
+                  <Link to="/worker-activity" onClick={() => setIsMobileMenuOpen(false)} className="group flex items-center px-2 py-2 text-base font-bold rounded-md text-emerald-700 bg-emerald-50 hover:bg-emerald-100 dark:text-emerald-400 dark:bg-emerald-950/30">
+                    <Activity className="mr-4 h-6 w-6 text-emerald-600" />
+                    Worker Activity (2 Shops)
                   </Link>
                   <Link to="/employees" onClick={() => setIsMobileMenuOpen(false)} className="group flex items-center px-2 py-2 text-base font-medium rounded-md text-gray-900 hover:bg-gray-50 hover:text-gray-900 dark:text-zinc-100 dark:hover:bg-zinc-800">
                     <Users className="mr-4 h-6 w-6 text-gray-400 group-hover:text-gray-500" />

@@ -5,6 +5,7 @@ interface AuthRequest extends Request {
   user?: {
     id: number;
     role: string;
+    location_id?: number | null;
   };
 }
 
@@ -16,7 +17,7 @@ export const authenticate = (req: AuthRequest, res: Response, next: NextFunction
   }
 
   try {
-    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret') as { id: number, role: string };
+    const decoded = jwt.verify(token, process.env.JWT_SECRET || 'secret') as { id: number; role: string; location_id?: number | null };
     req.user = decoded;
     next();
   } catch (error) {

@@ -46,6 +46,7 @@ import partiesRoutes from './routes/parties.routes';
 import accountingRoutes from './routes/accounting.routes';
 import reportsRoutes from './routes/reports.routes';
 import employeesRoutes from './routes/employees.routes';
+import workerRoutes from './routes/worker.routes';
 
 app.use(cors());
 app.use(express.json());
@@ -59,6 +60,7 @@ app.use('/api/parties', partiesRoutes);
 app.use('/api/accounting', accountingRoutes);
 app.use('/api/reports', reportsRoutes);
 app.use('/api/employees', employeesRoutes);
+app.use('/api/worker', workerRoutes);
 
 // Basic health check
 app.get('/api/health', (req, res) => {

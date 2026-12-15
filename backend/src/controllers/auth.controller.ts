@@ -22,6 +22,9 @@ export const login = async (req: Request, res: Response) => {
           { email: usernamePrefix },
           { email: usernamePrefix.toLowerCase() }
         ]
+      },
+      include: {
+        location: true
       }
     });
 
@@ -35,7 +38,7 @@ export const login = async (req: Request, res: Response) => {
     }
 
     const token = jwt.sign(
-      { id: user.id, role: user.role },
+      { id: user.id, role: user.role, location_id: user.location_id },
       process.env.JWT_SECRET || 'secret',
       { expiresIn: '7d' }
     );
@@ -46,7 +49,9 @@ export const login = async (req: Request, res: Response) => {
         id: user.id,
         name: user.name,
         email: user.email,
-        role: user.role
+        role: user.role,
+        location_id: user.location_id,
+        location_name: user.location?.name || null
       }
     });
   } catch (error: any) {
@@ -60,7 +65,7 @@ export const login = async (req: Request, res: Response) => {
 
 export const register = async (req: Request, res: Response) => {
   try {
-    const { name, email, password, role } = req.body;
+    const { name, email, password, role, location_id } = req.body;
     
     const userCount = await prisma.user.count();
     const existingUser = await prisma.user.findUnique({ where: { email } });
@@ -76,7 +81,8 @@ export const register = async (req: Request, res: Response) => {
         name,
         email,
         password_hash,
-        role: userRole
+        role: userRole,
+        location_id: location_id ? Number(location_id) : null
       }
     });
 

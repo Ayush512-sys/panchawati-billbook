@@ -105,6 +105,7 @@ export const createInvoice = async (req: Request, res: Response) => {
   try {
     const { customer_id, items, payment_method, location_id, discount, gst_amount, paid_amount } = req.body;
     const userId = (req as any).user.id;
+    const effectiveLocationId = location_id || (req as any).user?.location_id || 1;
 
     const total_qty = items.reduce((acc: any, item: any) => acc + item.quantity, 0);
     const subtotal = items.reduce((acc: any, item: any) => acc + item.line_total, 0);
@@ -129,7 +130,7 @@ export const createInvoice = async (req: Request, res: Response) => {
 
       const invoice = await tx.invoice.create({
         data: {
-          invoice_number, customer_id, total_items: items.length, total_qty, subtotal,
+          invoice_number, customer_id, location_id: effectiveLocationId, total_items: items.length, total_qty, subtotal,
           discount: discount || 0, gst_amount: gst_amount || 0, grand_total, paid_amount: paid_amount || 0, due_amount,
           payment_method: payment_method || 'Cash', status, user_id: userId,
           items: { create: cleanItems }
@@ -142,7 +143,7 @@ export const createInvoice = async (req: Request, res: Response) => {
         if (!item.product_id) continue;
 
         const inv = await tx.inventory.findUnique({
-          where: { product_id_location_id: { product_id: item.product_id, location_id: location_id || 1 } }
+          where: { product_id_location_id: { product_id: item.product_id, location_id: effectiveLocationId } }
         });
         
         if (!inv || inv.quantity < item.quantity) {
@@ -156,7 +157,7 @@ export const createInvoice = async (req: Request, res: Response) => {
 
         await tx.stockHistory.create({
           data: {
-            product_id: item.product_id, location_id: location_id || 1, action: "Sold",
+            product_id: item.product_id, location_id: effectiveLocationId, action: "Sold",
             quantity: item.quantity, previous_qty, new_qty, user_id: userId,
             reference_type: "Invoice", reference_id: invoice.id
           }

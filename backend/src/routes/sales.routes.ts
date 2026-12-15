@@ -1,9 +1,8 @@
 import express from 'express';
-import { PrismaClient } from '@prisma/client';
+import { prisma } from '../index';
 import { authenticate } from '../middleware/auth.middleware';
 
 const router = express.Router();
-const prisma = new PrismaClient();
 
 // Get all sales invoices
 router.get('/invoices', authenticate, async (req, res) => {
@@ -11,6 +10,8 @@ router.get('/invoices', authenticate, async (req, res) => {
     const invoices = await prisma.invoice.findMany({
       include: {
         customer: true,
+        location: true,
+        user: { select: { id: true, name: true, role: true } },
         items: { include: { product: true } }
       },
       orderBy: { date: 'desc' }

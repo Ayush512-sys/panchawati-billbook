@@ -593,25 +593,30 @@ export default function Inventory() {
                       <thead className="bg-gray-50 dark:bg-zinc-800 text-gray-700 dark:text-gray-400 font-medium">
                         <tr>
                           <th className="px-4 py-3 border-b border-gray-200 dark:border-zinc-700">Date</th>
+                          <th className="px-4 py-3 border-b border-gray-200 dark:border-zinc-700">Branch / User</th>
                           <th className="px-4 py-3 border-b border-gray-200 dark:border-zinc-700">Transaction Type</th>
                           <th className="px-4 py-3 border-b border-gray-200 dark:border-zinc-700">Quantity</th>
-                          <th className="px-4 py-3 border-b border-gray-200 dark:border-zinc-700">Reference / Invoice</th>
+                          <th className="px-4 py-3 border-b border-gray-200 dark:border-zinc-700">Reference</th>
                           <th className="px-4 py-3 border-b border-gray-200 dark:border-zinc-700">Closing Stock</th>
                         </tr>
                       </thead>
                       <tbody>
                         {stockHistory.length === 0 ? (
-                          <tr><td colSpan={5} className="px-4 py-6 text-center text-gray-500">No stock history found for this item.</td></tr>
+                          <tr><td colSpan={6} className="px-4 py-6 text-center text-gray-500">No stock history found for this item.</td></tr>
                         ) : stockHistory.map((history) => (
                           <tr key={history.id} className="border-b border-gray-100 dark:border-zinc-800 hover:bg-gray-50 dark:hover:bg-zinc-800/50">
                             <td className="px-4 py-3">{new Date(history.date).toLocaleDateString('en-GB').replace(/\//g, '-')}</td>
+                            <td className="px-4 py-3 text-xs">
+                              <span className="font-bold text-gray-800 dark:text-zinc-200 block">{history.location?.name || 'Main Shop'}</span>
+                              <span className="text-gray-400">{history.user?.name || 'User'}</span>
+                            </td>
                             <td className="px-4 py-3 font-medium">{history.action}</td>
-                            <td className="px-4 py-3">
-                              {history.action === 'Decrease' || history.action === 'Damaged' || history.action === 'Missing' 
+                            <td className="px-4 py-3 font-semibold">
+                              {['Decrease', 'Damaged', 'Missing', 'Sold'].includes(history.action)
                                 ? `- ${history.quantity}` 
                                 : `+ ${history.quantity}`} {selectedProduct.unit || 'PCS'}
                             </td>
-                            <td className="px-4 py-3">{history.reference_id || '-'}</td>
+                            <td className="px-4 py-3 text-xs">{history.reference_type || history.reference_id || '-'}</td>
                             <td className="px-4 py-3 font-semibold">{history.new_qty} {selectedProduct.unit || 'PCS'}</td>
                           </tr>
                         ))}
