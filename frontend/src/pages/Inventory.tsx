@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { Search, Plus, MoreVertical, Settings, FileText, ChevronDown, HelpCircle, Tag, AlertCircle, ArrowUpDown, TrendingUp, ArrowLeft, Edit, Trash2, Printer, Activity, X, FolderTree, Send, Eye, Sparkles } from 'lucide-react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { Search, Plus, MoreVertical, Settings, FileText, ChevronDown, HelpCircle, Tag, AlertCircle, ArrowUpDown, TrendingUp, ArrowLeft, Edit, Trash2, Printer, Activity, X, FolderTree, Send, Eye, Sparkles, RefreshCw } from 'lucide-react';
 import WhatsAppOrderModal from '../components/WhatsAppOrderModal';
 import BillScannerModal from '../components/BillScannerModal';
 import BatchBarcodeModal from '../components/BatchBarcodeModal';
@@ -40,14 +40,24 @@ export default function Inventory() {
   const [stockHistory, setStockHistory] = useState<any[]>([]);
   const [isHistoryLoading, setIsHistoryLoading] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState<string>('');
+  const [refreshing, setRefreshing] = useState(false);
+  const detailPaneRef = useRef<HTMLDivElement>(null);
 
   const token = useAuthStore(state => state.token);
+
+  useEffect(() => {
+    if (selectedProduct && detailPaneRef.current) {
+      detailPaneRef.current.scrollTo({ top: 0 });
+      const parentScroller = detailPaneRef.current.parentElement?.parentElement;
+      if (parentScroller) parentScroller.scrollTo({ top: 0 });
+    }
+  }, [selectedProduct?.id]);
 
   useEffect(() => {
     socket.connect();
 
     socket.on('stock_updated', () => {
-      fetchData();
+      fetchData(true);
     });
 
     return () => {
@@ -82,7 +92,21 @@ export default function Inventory() {
     }
   }, [selectedProduct]);
 
-  const fetchData = async () => {
+  const fetchData = async (force: boolean = false) => {
+    const store = useDataStore.getState();
+    if (!force && store.products.length > 0 && Date.now() - store.lastFetch < 60000) {
+      setLoading(false);
+      return;
+    }
+
+    if (store.products.length === 0) {
+      await loadOfflineData();
+      if (useDataStore.getState().products.length > 0) {
+        setLoading(false);
+      }
+    }
+
+    if (force) setRefreshing(true);
     try {
       const [res, catRes] = await Promise.all([
         api.get(`/inventory/products`),
@@ -99,15 +123,16 @@ export default function Inventory() {
         return prevSelected;
       });
     } catch (error) {
-      console.warn('Failed to fetch data from server, loading from offline cache...', error);
+      console.warn('Failed to fetch data from server, using offline cache...', error);
       await loadOfflineData();
     } finally {
       setLoading(false);
+      setRefreshing(false);
     }
   };
 
   useEffect(() => {
-    fetchData();
+    fetchData(false);
   }, [token]);
 
   useScanner((scannedCode) => {
@@ -153,35 +178,41 @@ export default function Inventory() {
     setIsAdjustStockOpen(true);
   };
 
-  const filteredProducts = products.filter(p => {
-    const sTerm = searchTerm.toLowerCase();
-    const matchesSearch = !sTerm || 
-      (p.name && p.name.toLowerCase().includes(sTerm)) || 
-      (p.code && p.code.toLowerCase().includes(sTerm)) ||
-      (p.item_code && p.item_code.toLowerCase().includes(sTerm));
-    const matchesCat = selectedCategoryFilter ? p.category_id?.toString() === selectedCategoryFilter : true;
-    
-    let matchesLowStock = true;
-    if (showLowStockOnly) {
-      const totalQty = p.inventory?.reduce((sum: number, inv: any) => sum + inv.quantity, 0) || 0;
-      matchesLowStock = totalQty <= p.min_stock;
-    }
+  const filteredProducts = useMemo(() => {
+    const sTerm = searchTerm.trim().toLowerCase();
+    return products.filter(p => {
+      const matchesSearch = !sTerm ||
+        (p.name && p.name.toLowerCase().includes(sTerm)) ||
+        (p.code && p.code.toLowerCase().includes(sTerm)) ||
+        (p.oem_number && p.oem_number.toLowerCase().includes(sTerm)) ||
+        (p.brand && p.brand.toLowerCase().includes(sTerm)) ||
+        (p.item_code && p.item_code.toLowerCase().includes(sTerm));
+      const matchesCat = selectedCategoryFilter ? p.category_id?.toString() === selectedCategoryFilter : true;
 
-    return matchesSearch && matchesCat && matchesLowStock;
-  });
+      let matchesLowStock = true;
+      if (showLowStockOnly) {
+        const totalQty = p.inventory?.reduce((sum: number, inv: any) => sum + inv.quantity, 0) || 0;
+        matchesLowStock = totalQty <= p.min_stock;
+      }
+
+      return matchesSearch && matchesCat && matchesLowStock;
+    });
+  }, [products, searchTerm, selectedCategoryFilter, showLowStockOnly]);
 
   useEffect(() => {
     setPage(1);
   }, [searchTerm, selectedCategoryFilter, showLowStockOnly]);
 
-  const paginatedProducts = filteredProducts;
+  const paginatedProducts = useMemo(() => {
+    return filteredProducts.slice(0, page * 50);
+  }, [filteredProducts, page]);
 
   const handleDeleteProduct = async (product: any, e?: React.MouseEvent) => {
     if (e) e.stopPropagation();
     if (window.confirm('Are you sure you want to delete this product? All related stock history and inventory records will also be deleted.')) {
       try {
         await api.delete(`/inventory/products/${product.id}`);
-        fetchData();
+        fetchData(true);
         setSelectedProduct(null);
       } catch (error) {
         console.error("Failed to delete product", error);
@@ -203,10 +234,10 @@ export default function Inventory() {
       if (selectedProduct && selectedItemIds.has(selectedProduct.id)) {
         setSelectedProduct(null);
       }
-      fetchData();
+      fetchData(true);
     } catch (err) {
       alert("Failed to delete some products. Please try again.");
-      fetchData(); 
+      fetchData(true); 
     }
   };
 
@@ -233,16 +264,16 @@ export default function Inventory() {
     window.print();
   };
 
-  const totalStockValue = products.reduce((acc, product) => {
+  const totalStockValue = useMemo(() => products.reduce((acc, product) => {
     const totalQty = product.inventory?.reduce((sum: number, inv: any) => sum + inv.quantity, 0) || 0;
     const price = product.purchase_price > 0 ? product.purchase_price : product.selling_price;
     return acc + (totalQty * price);
-  }, 0);
+  }, 0), [products]);
 
-  const lowStockCount = products.filter(product => {
+  const lowStockCount = useMemo(() => products.filter(product => {
     const totalQty = product.inventory?.reduce((sum: number, inv: any) => sum + inv.quantity, 0) || 0;
     return totalQty <= product.min_stock;
-  }).length;
+  }).length, [products]);
 
   // If a product is selected, render the Detail / Split View
   if (selectedProduct) {
@@ -250,7 +281,7 @@ export default function Inventory() {
     const stockValue = totalQty * (selectedProduct.purchase_price || selectedProduct.selling_price || 0);
 
     return (
-      <div className="flex flex-col md:flex-row h-full bg-[#f8f9fa] dark:bg-zinc-950 font-sans overflow-hidden print:bg-white print:overflow-visible">
+      <div className="flex flex-col md:flex-row h-full min-h-0 w-full bg-[#f8f9fa] dark:bg-zinc-950 font-sans overflow-hidden print:bg-white print:overflow-visible">
         
         {/* PRINT ONLY THERMAL / BARCODE LABEL (Formatted for 48mm / 58mm label printers) */}
         <div className="hidden print:flex flex-col items-center justify-start w-full max-w-[48mm] mx-auto pt-2 text-black">
@@ -264,7 +295,7 @@ export default function Inventory() {
         </div>
 
         {/* Left Pane: Master List (Hidden on Mobile to provide full screen focus) */}
-        <div className="hidden md:flex md:w-80 md:h-full flex-shrink-0 border-r border-gray-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex-col print:hidden overflow-y-auto">
+        <div className="hidden md:flex md:w-80 h-full min-h-0 flex-shrink-0 border-r border-gray-200 dark:border-zinc-800 bg-white dark:bg-zinc-900 flex-col print:hidden overflow-hidden">
           <div className="p-4 border-b border-gray-200 dark:border-zinc-800 flex-shrink-0">
             <div className="relative mb-3">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">
@@ -293,7 +324,7 @@ export default function Inventory() {
               <Plus className="w-4 h-4 mr-2" /> Create Item
             </button>
           </div>
-          <div className="flex-col">
+          <div className="flex-1 min-h-0 overflow-y-auto">
             {paginatedProducts.map(product => {
               const qty = product.inventory?.reduce((sum: number, inv: any) => sum + inv.quantity, 0) || 0;
               const isSelected = product.id === selectedProduct.id;
@@ -321,11 +352,21 @@ export default function Inventory() {
                 </div>
               );
             })}
+            {paginatedProducts.length < filteredProducts.length && (
+              <div className="p-3 text-center">
+                <button
+                  onClick={() => setPage(p => p + 1)}
+                  className="w-full py-2 text-xs font-bold text-indigo-600 dark:text-indigo-400 bg-indigo-50 dark:bg-indigo-900/20 rounded-lg hover:bg-indigo-100"
+                >
+                  Load More ({filteredProducts.length - paginatedProducts.length} left)
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
         {/* Right Pane: Full Detail View on Mobile & Desktop */}
-        <div className="flex-1 flex flex-col bg-[#f8f9fa] dark:bg-zinc-950 overflow-auto print:hidden">
+        <div ref={detailPaneRef} className="flex-1 min-w-0 h-full min-h-0 flex flex-col bg-[#f8f9fa] dark:bg-zinc-950 overflow-y-auto print:hidden">
           
           {/* Header */}
           <div className="bg-white dark:bg-zinc-900 px-4 sm:px-6 py-4 border-b border-gray-200 dark:border-zinc-800 sticky top-0 z-10 shadow-sm">
@@ -635,23 +676,32 @@ export default function Inventory() {
           </div>
         </div>
 
-        <AdjustStockModal isOpen={isAdjustStockOpen} onClose={() => setIsAdjustStockOpen(false)} onStockAdjusted={fetchData} product={selectedProduct} />
+        <AdjustStockModal isOpen={isAdjustStockOpen} onClose={() => setIsAdjustStockOpen(false)} onStockAdjusted={() => fetchData(true)} product={selectedProduct} />
         <WhatsAppOrderModal isOpen={isWhatsAppModalOpen} onClose={() => setIsWhatsAppModalOpen(false)} initialItems={whatsAppOrderItems} />
-        <EditItemModal isOpen={isEditModalOpen} onClose={() => setIsEditModalOpen(false)} onItemEdited={fetchData} product={selectedProduct} />
+        <EditItemModal isOpen={isEditModalOpen} onClose={() => setIsEditModalOpen(false)} onItemEdited={() => fetchData(true)} product={selectedProduct} />
       </div>
     );
   }
 
   // If no product is selected, render the Full View
   return (
-    <div className="flex flex-col h-full bg-[#f8f9fa] dark:bg-zinc-950 font-sans relative md:overflow-hidden overflow-y-auto">
+    <div className="flex flex-col h-full min-h-0 bg-[#f8f9fa] dark:bg-zinc-950 font-sans relative md:overflow-hidden overflow-y-auto">
       {/* Desktop Header */}
       <div className="hidden md:flex flex-none justify-between items-center px-6 py-4 bg-white dark:bg-zinc-900 border-b border-gray-200 dark:border-zinc-800 sticky top-0 z-20 shadow-sm">
         <div>
           <h1 className="text-2xl font-bold text-gray-900 dark:text-white uppercase tracking-tight">Stock Management</h1>
-          <p className="text-xs text-gray-500 dark:text-gray-400">Manage spare parts, barcode labels & purchase orders</p>
+          <p className="text-xs text-gray-500 dark:text-gray-400">
+            Showing {paginatedProducts.length} of {filteredProducts.length} items • Manage spare parts & barcodes
+          </p>
         </div>
         <div className="flex items-center space-x-2.5">
+          <button
+            onClick={() => fetchData(true)}
+            className="p-2 border border-gray-300 dark:border-zinc-700 text-gray-600 dark:text-zinc-300 bg-white dark:bg-zinc-800 hover:bg-gray-50 dark:hover:bg-zinc-700 rounded-lg shadow-sm"
+            title="Refresh stock from server"
+          >
+            <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
+          </button>
           <button 
             onClick={() => setIsBillScannerOpen(true)}
             className="flex items-center px-4 py-2 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white rounded-lg text-sm font-bold shadow-md transition-all active:scale-95"
@@ -961,6 +1011,18 @@ export default function Inventory() {
                       </tr>
                     );
                   })}
+                  {paginatedProducts.length < filteredProducts.length && (
+                    <tr>
+                      <td colSpan={7} className="px-6 py-5 text-center">
+                        <button 
+                          onClick={() => setPage(p => p + 1)}
+                          className="px-5 py-2.5 bg-indigo-50 text-indigo-700 hover:bg-indigo-100 dark:bg-indigo-900/30 dark:text-indigo-400 dark:hover:bg-indigo-900/50 border border-indigo-200 dark:border-indigo-800/50 rounded-lg text-sm font-bold transition-colors"
+                        >
+                          Load More Products ({filteredProducts.length - paginatedProducts.length} remaining)
+                        </button>
+                      </td>
+                    </tr>
+                  )}
                   </>
                 )}
               </tbody>
@@ -974,7 +1036,8 @@ export default function Inventory() {
             ) : paginatedProducts.length === 0 ? (
               <div className="p-8 text-center text-gray-500 dark:text-gray-400">No items found. Click '+ Add Item' above.</div>
             ) : (
-              paginatedProducts.map(product => {
+              <>
+              {paginatedProducts.map(product => {
                 const qty = product.inventory?.reduce((sum: number, inv: any) => sum + inv.quantity, 0) || 0;
                 return (
                   <div 
@@ -1032,7 +1095,18 @@ export default function Inventory() {
                     </div>
                   </div>
                 );
-              })
+              })}
+              {paginatedProducts.length < filteredProducts.length && (
+                <div className="p-4 text-center">
+                  <button
+                    onClick={() => setPage(p => p + 1)}
+                    className="w-full py-2.5 bg-indigo-50 text-indigo-700 dark:bg-indigo-900/30 dark:text-indigo-400 rounded-lg text-xs font-bold"
+                  >
+                    Load More ({filteredProducts.length - paginatedProducts.length} more items)
+                  </button>
+                </div>
+              )}
+              </>
             )}
           </div>
         </div>
@@ -1051,7 +1125,7 @@ export default function Inventory() {
         <CreateItemModal 
           isOpen={isCreateModalOpen} 
           onClose={() => setIsCreateModalOpen(false)} 
-          onItemCreated={fetchData}
+          onItemCreated={() => fetchData(true)}
           existingProducts={products}
         />
       )}
@@ -1060,7 +1134,7 @@ export default function Inventory() {
         <CategoryManagerModal 
           isOpen={isCategoryModalOpen} 
           onClose={() => setIsCategoryModalOpen(false)} 
-          onCategoriesChanged={fetchData}
+          onCategoriesChanged={() => fetchData(true)}
         />
       )}
 
@@ -1076,7 +1150,7 @@ export default function Inventory() {
           isOpen={isBillScannerOpen}
           onClose={() => setIsBillScannerOpen(false)}
           onStockInwarded={(processed) => {
-            fetchData();
+            fetchData(true);
             if (processed && processed.length > 0) {
               setInwardedItemsForPrint(processed);
               setIsBatchBarcodeOpen(true);

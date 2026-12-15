@@ -65,7 +65,33 @@ export const updateLocation = async (req: Request, res: Response) => {
 
 // --- Products ---
 export const getProducts = async (req: Request, res: Response) => {
-  const products = await prisma.product.findMany({ include: { category: true, inventory: true } });
+  const products = await prisma.product.findMany({
+    select: {
+      id: true,
+      name: true,
+      code: true,
+      sku: true,
+      barcode: true,
+      brand: true,
+      oem_number: true,
+      vehicle_compatibility: true,
+      category_id: true,
+      purchase_price: true,
+      selling_price: true,
+      gst_rate: true,
+      hsn_code: true,
+      min_stock: true,
+      unit: true,
+      is_batched: true,
+      category: {
+        select: { id: true, name: true }
+      },
+      inventory: {
+        select: { id: true, product_id: true, location_id: true, quantity: true }
+      }
+    },
+    orderBy: { name: 'asc' }
+  });
   res.json(products);
 };
 export const createProduct = async (req: Request, res: Response) => {

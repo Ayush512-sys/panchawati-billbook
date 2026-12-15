@@ -1,7 +1,7 @@
-// IndexedDB offline storage for Panchawati BillBook
+// IndexedDB offline storage for Panchawati BillBook (Optimized single-blob caching)
 
 const DB_NAME = 'PanchawatiBillBookDB';
-const DB_VERSION = 1;
+const DB_VERSION = 2;
 
 export interface QueuedInvoice {
   local_id: string;
@@ -42,6 +42,9 @@ function openDB(): Promise<IDBDatabase> {
       if (!db.objectStoreNames.contains('offline_adjustments')) {
         db.createObjectStore('offline_adjustments', { keyPath: 'local_id' });
       }
+      if (!db.objectStoreNames.contains('kv_cache')) {
+        db.createObjectStore('kv_cache', { keyPath: 'key' });
+      }
     };
 
     request.onsuccess = () => resolve(request.result);
@@ -49,58 +52,92 @@ function openDB(): Promise<IDBDatabase> {
   });
 }
 
-// --- Products Offline Cache ---
+// --- Products Offline Cache (Fast single-record IndexedDB read/write) ---
 export async function saveProductsOffline(products: any[]): Promise<void> {
   if (!products || !Array.isArray(products)) return;
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('products', 'readwrite');
-    const store = tx.objectStore('products');
-    store.clear();
-    for (const p of products) {
-      store.put(p);
-    }
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  try {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv_cache', 'readwrite');
+      const store = tx.objectStore('kv_cache');
+      store.put({ key: 'products_all', value: products, updatedAt: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (err) {
+    console.warn('saveProductsOffline error:', err);
+  }
 }
 
 export async function getProductsOffline(): Promise<any[]> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('products', 'readonly');
-    const store = tx.objectStore('products');
-    const req = store.getAll();
-    req.onsuccess = () => resolve(req.result || []);
-    req.onerror = () => reject(req.error);
-  });
+  try {
+    const db = await openDB();
+    // Try fast kv_cache first
+    const cached = await new Promise<any>((resolve) => {
+      const tx = db.transaction('kv_cache', 'readonly');
+      const store = tx.objectStore('kv_cache');
+      const req = store.get('products_all');
+      req.onsuccess = () => resolve(req.result?.value || null);
+      req.onerror = () => resolve(null);
+    });
+    if (cached && Array.isArray(cached) && cached.length > 0) {
+      return cached;
+    }
+
+    // Legacy fallback from old 'products' objectStore
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('products', 'readonly');
+      const store = tx.objectStore('products');
+      const req = store.getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (err) {
+    return [];
+  }
 }
 
 // --- Categories Offline Cache ---
 export async function saveCategoriesOffline(categories: any[]): Promise<void> {
   if (!categories || !Array.isArray(categories)) return;
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('categories', 'readwrite');
-    const store = tx.objectStore('categories');
-    store.clear();
-    for (const c of categories) {
-      store.put(c);
-    }
-    tx.oncomplete = () => resolve();
-    tx.onerror = () => reject(tx.error);
-  });
+  try {
+    const db = await openDB();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction('kv_cache', 'readwrite');
+      const store = tx.objectStore('kv_cache');
+      store.put({ key: 'categories_all', value: categories, updatedAt: Date.now() });
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+  } catch (err) {
+    console.warn('saveCategoriesOffline error:', err);
+  }
 }
 
 export async function getCategoriesOffline(): Promise<any[]> {
-  const db = await openDB();
-  return new Promise((resolve, reject) => {
-    const tx = db.transaction('categories', 'readonly');
-    const store = tx.objectStore('categories');
-    const req = store.getAll();
-    req.onsuccess = () => resolve(req.result || []);
-    req.onerror = () => reject(req.error);
-  });
+  try {
+    const db = await openDB();
+    const cached = await new Promise<any>((resolve) => {
+      const tx = db.transaction('kv_cache', 'readonly');
+      const store = tx.objectStore('kv_cache');
+      const req = store.get('categories_all');
+      req.onsuccess = () => resolve(req.result?.value || null);
+      req.onerror = () => resolve(null);
+    });
+    if (cached && Array.isArray(cached) && cached.length > 0) {
+      return cached;
+    }
+
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction('categories', 'readonly');
+      const store = tx.objectStore('categories');
+      const req = store.getAll();
+      req.onsuccess = () => resolve(req.result || []);
+      req.onerror = () => reject(req.error);
+    });
+  } catch (err) {
+    return [];
+  }
 }
 
 // --- Offline Invoices Queue ---
@@ -189,18 +226,23 @@ export async function removeQueuedAdjustment(local_id: string): Promise<void> {
 export async function updateLocalProductStock(productId: number, quantityChange: number): Promise<void> {
   try {
     const db = await openDB();
-    const tx = db.transaction('products', 'readwrite');
-    const store = tx.objectStore('products');
-    const req = store.get(productId);
+    const tx = db.transaction('kv_cache', 'readwrite');
+    const store = tx.objectStore('kv_cache');
+    const req = store.get('products_all');
 
     req.onsuccess = () => {
-      const prod = req.result;
-      if (prod) {
-        if (!prod.inventory || prod.inventory.length === 0) {
-          prod.inventory = [{ quantity: 0, location_id: 1 }];
-        }
-        prod.inventory[0].quantity = Math.max(0, (prod.inventory[0].quantity || 0) + quantityChange);
-        store.put(prod);
+      const prods: any[] = req.result?.value;
+      if (Array.isArray(prods)) {
+        const updated = prods.map((prod) => {
+          if (prod.id === productId) {
+            const inv = prod.inventory && prod.inventory.length > 0
+              ? [{ ...prod.inventory[0], quantity: Math.max(0, (prod.inventory[0].quantity || 0) + quantityChange) }]
+              : [{ quantity: Math.max(0, quantityChange), location_id: 1 }];
+            return { ...prod, inventory: inv };
+          }
+          return prod;
+        });
+        store.put({ key: 'products_all', value: updated, updatedAt: Date.now() });
       }
     };
   } catch (err) {

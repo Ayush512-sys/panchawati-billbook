@@ -30,6 +30,13 @@ export default function Billing() {
 
   useEffect(() => {
     const fetchData = async () => {
+      const store = useDataStore.getState();
+      if (store.products.length === 0) {
+        await loadOfflineData();
+      }
+      if (useDataStore.getState().products.length > 0 && Date.now() - store.lastFetch < 60000) {
+        return;
+      }
       try {
         const [prodRes, catRes] = await Promise.all([
           api.get(`/inventory/products`),
@@ -38,7 +45,7 @@ export default function Billing() {
         setProducts(prodRes.data);
         setCategories(catRes.data);
       } catch (err) {
-        console.error('Failed to fetch data for billing, loading offline cache...', err);
+        console.error('Failed to fetch data for billing, using offline cache...', err);
         await loadOfflineData();
       }
     };

@@ -12,22 +12,27 @@ interface DataState {
   loadOfflineData: () => Promise<boolean>;
 }
 
-export const useDataStore = create<DataState>((set, get) => ({
+export const useDataStore = create<DataState>((set) => ({
   products: [],
   categories: [],
   lastFetch: 0,
-  
+
   setProducts: (products) => {
-    set({ products });
+    set({ products, lastFetch: Date.now() });
     if (products && products.length > 0) {
-      saveProductsOffline(products);
+      // Save asynchronously so UI render is never blocked
+      setTimeout(() => {
+        saveProductsOffline(products);
+      }, 50);
     }
   },
 
   setCategories: (categories) => {
     set({ categories });
     if (categories && categories.length > 0) {
-      saveCategoriesOffline(categories);
+      setTimeout(() => {
+        saveCategoriesOffline(categories);
+      }, 50);
     }
   },
 
@@ -39,8 +44,8 @@ export const useDataStore = create<DataState>((set, get) => ({
         if (p.id === productId) {
           const currentInv = p.inventory && p.inventory.length > 0 ? p.inventory[0].quantity : 0;
           const newQty = Math.max(0, currentInv + deltaQty);
-          const newInv = p.inventory && p.inventory.length > 0 
-            ? [{ ...p.inventory[0], quantity: newQty }] 
+          const newInv = p.inventory && p.inventory.length > 0
+            ? [{ ...p.inventory[0], quantity: newQty }]
             : [{ quantity: newQty, location_id: 1 }];
           return { ...p, inventory: newInv };
         }

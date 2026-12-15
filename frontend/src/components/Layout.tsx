@@ -5,20 +5,36 @@ import { useSyncStore } from '../utils/offlineSync';
 import { useDataStore } from '../store/useDataStore';
 import { Package, LayoutDashboard, Users, FileText, Settings, LogOut, ScanLine, Menu, X, Receipt, RefreshCw, CloudOff, Activity } from 'lucide-react';
 import { MobileScanner } from './scanner/MobileScanner';
+import api from '../api';
 
 export default function Layout() {
-  const { user, logout } = useAuthStore();
+  const { user, logout, token } = useAuthStore();
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const { isOnline, isSyncing, pendingCount, syncAll, updatePendingCount, syncMessage } = useSyncStore();
-  const { loadOfflineData, products } = useDataStore();
+  const { loadOfflineData, products, setProducts, setCategories, lastFetch } = useDataStore();
 
   useEffect(() => {
     updatePendingCount();
-    if (products.length === 0) {
-      loadOfflineData();
-    }
-  }, []);
+    const warmup = async () => {
+      if (products.length === 0) {
+        await loadOfflineData();
+      }
+      if (token && user?.role === 'Admin' && navigator.onLine && (Date.now() - lastFetch > 60000 || products.length === 0)) {
+        try {
+          const [prodRes, catRes] = await Promise.all([
+            api.get('/inventory/products'),
+            api.get('/inventory/categories')
+          ]);
+          setProducts(prodRes.data);
+          setCategories(catRes.data);
+        } catch (err) {
+          // ignore silent background warmup error
+        }
+      }
+    };
+    warmup();
+  }, [token]);
 
   if (!user) {
     return <Navigate to="/login" replace />;
@@ -247,10 +263,8 @@ export default function Layout() {
           </div>
         )}
 
-        <div className="flex-1 flex flex-col min-h-0 overflow-y-auto bg-gray-50 dark:bg-zinc-950 relative custom-scrollbar">
-          <div className="flex-1 flex flex-col pb-24 md:pb-0">
-            <Outlet />
-          </div>
+        <div className="flex-1 min-h-0 h-full overflow-y-auto bg-gray-50 dark:bg-zinc-950 relative custom-scrollbar pb-24 md:pb-0">
+          <Outlet />
         </div>
       </main>
 
