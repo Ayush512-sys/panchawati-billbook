@@ -15,7 +15,10 @@ import { socket } from '../socket';
 import api from '../api';
 
 export default function WorkerPortal() {
-  const { user, logout, token } = useAuthStore();
+  const { user: adminUser, token: adminToken, workerUser, workerToken, logoutWorker } = useAuthStore();
+  const user = workerUser || adminUser;
+  const token = workerToken || adminToken;
+  const logout = logoutWorker;
   const { products, setProducts, loadOfflineData, adjustProductStockLocally } = useDataStore();
   const { isOnline, pendingCount, syncAll, isSyncing } = useSyncStore();
   const navigate = useNavigate();

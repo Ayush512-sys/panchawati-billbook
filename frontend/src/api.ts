@@ -8,9 +8,11 @@ export const api = axios.create({
   baseURL: API_URL,
 });
 
-// Add a request interceptor to automatically attach the token
+// Add a request interceptor to automatically attach the appropriate token
 api.interceptors.request.use((config) => {
-  const token = useAuthStore.getState().token;
+  const state = useAuthStore.getState();
+  const isWorkerRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/worker');
+  const token = isWorkerRoute ? (state.workerToken || state.token) : state.token;
   if (token && config.headers) {
     config.headers.Authorization = `Bearer ${token}`;
   }
@@ -21,12 +23,19 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    // Only redirect to /login if 401 happened on a protected route, NOT during login itself
     if (error.response?.status === 401) {
       if (!error.config?.url?.includes('/auth/login')) {
-        useAuthStore.getState().logout();
-        if (window.location.pathname !== '/login') {
-          window.location.href = '/login';
+        const isWorkerRoute = typeof window !== 'undefined' && window.location.pathname.startsWith('/worker');
+        if (isWorkerRoute) {
+          useAuthStore.getState().logoutWorker();
+          if (window.location.pathname !== '/worker/login') {
+            window.location.href = '/worker/login';
+          }
+        } else {
+          useAuthStore.getState().logout();
+          if (window.location.pathname !== '/login') {
+            window.location.href = '/login';
+          }
         }
       }
     }

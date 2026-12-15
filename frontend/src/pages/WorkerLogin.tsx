@@ -9,7 +9,7 @@ export default function WorkerLogin() {
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
-  const login = useAuthStore((state) => state.login);
+  const loginWorker = useAuthStore((state) => state.loginWorker);
   const navigate = useNavigate();
 
   const handleFillWorker = (workerEmail: string) => {
@@ -24,7 +24,7 @@ export default function WorkerLogin() {
     setIsLoading(true);
     try {
       const { data } = await api.post('/auth/login', { email: email.trim(), password });
-      login(data.user, data.token);
+      loginWorker(data.user, data.token);
       navigate('/worker');
     } catch (err: any) {
       if (err.response?.data?.message) {

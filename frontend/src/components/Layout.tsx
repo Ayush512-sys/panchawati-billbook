@@ -1,4 +1,4 @@
-import { Outlet, Navigate, Link } from 'react-router-dom';
+import { Outlet, Navigate, Link, useLocation } from 'react-router-dom';
 import { useState, useEffect } from 'react';
 import { useAuthStore } from '../store/useAuthStore';
 import { useSyncStore } from '../utils/offlineSync';
@@ -9,6 +9,7 @@ import api from '../api';
 
 export default function Layout() {
   const { user, logout, token } = useAuthStore();
+  const location = useLocation();
   const [isScannerOpen, setIsScannerOpen] = useState(false);
   const [isMobileMenuOpen, setIsMobileMenuOpen] = useState(false);
   const { isOnline, isSyncing, pendingCount, syncAll, updatePendingCount, syncMessage } = useSyncStore();
@@ -84,78 +85,38 @@ export default function Layout() {
         </div>
         <nav className="flex-1 overflow-y-auto py-4">
           <ul className="space-y-1 px-3">
-            <li>
-              <Link to="/" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-gray-700 hover:text-gray-900 hover:bg-gray-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white">
-                <LayoutDashboard className="mr-3 h-5 w-5 text-gray-400" />
-                Dashboard
-              </Link>
-            </li>
-            <li>
-              <Link to="/billing" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-gray-700 hover:text-gray-900 hover:bg-gray-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white">
-                <Receipt className="mr-3 h-5 w-5 text-gray-400" />
-                POS / Billing
-              </Link>
-            </li>
-            <li>
-              <Link to="/inventory" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-gray-700 hover:text-gray-900 hover:bg-gray-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white">
-                <Package className="mr-3 h-5 w-5 text-gray-400" />
-                Inventory & Stock
-              </Link>
-            </li>
-            <li>
-              <Link to="/customers" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-gray-700 hover:text-gray-900 hover:bg-gray-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white">
-                <Users className="mr-3 h-5 w-5 text-gray-400" />
-                Customers
-              </Link>
-            </li>
-            <li>
-              <Link to="/suppliers" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-gray-700 hover:text-gray-900 hover:bg-gray-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white">
-                <Users className="mr-3 h-5 w-5 text-gray-400" />
-                Suppliers
-              </Link>
-            </li>
-            <li>
-              <Link to="/sales" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-gray-700 hover:text-gray-900 hover:bg-gray-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white">
-                <FileText className="mr-3 h-5 w-5 text-gray-400" />
-                Sales
-              </Link>
-            </li>
-            <li>
-              <Link to="/purchases" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-gray-700 hover:text-gray-900 hover:bg-gray-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white">
-                <FileText className="mr-3 h-5 w-5 text-gray-400" />
-                Purchases
-              </Link>
-            </li>
-            <li>
-              <Link to="/accounting" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-gray-700 hover:text-gray-900 hover:bg-gray-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white">
-                <FileText className="mr-3 h-5 w-5 text-gray-400" />
-                Accounting
-              </Link>
-            </li>
-            <li>
-              <Link to="/reports" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-gray-700 hover:text-gray-900 hover:bg-gray-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white">
-                <FileText className="mr-3 h-5 w-5 text-gray-400" />
-                Reports
-              </Link>
-            </li>
-            <li>
-              <Link to="/worker-activity" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-emerald-700 bg-emerald-50/70 hover:bg-emerald-100 dark:text-emerald-400 dark:bg-emerald-950/30 dark:hover:bg-emerald-900/40">
-                <Activity className="mr-3 h-5 w-5 text-emerald-600 dark:text-emerald-400" />
-                Worker Activity
-              </Link>
-            </li>
-            <li>
-              <Link to="/employees" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-gray-700 hover:text-gray-900 hover:bg-gray-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white">
-                <Users className="mr-3 h-5 w-5 text-gray-400" />
-                Employees
-              </Link>
-            </li>
-            <li>
-              <Link to="/settings" className="flex items-center px-3 py-2 text-sm font-medium rounded-md text-gray-700 hover:text-gray-900 hover:bg-gray-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white">
-                <Settings className="mr-3 h-5 w-5 text-gray-400" />
-                Settings
-              </Link>
-            </li>
+            {[
+              { to: '/', label: 'Dashboard', icon: LayoutDashboard },
+              { to: '/billing', label: 'POS / Billing', icon: Receipt },
+              { to: '/inventory', label: 'Inventory & Stock', icon: Package },
+              { to: '/customers', label: 'Customers', icon: Users },
+              { to: '/suppliers', label: 'Suppliers', icon: Users },
+              { to: '/sales', label: 'Sales', icon: FileText },
+              { to: '/purchases', label: 'Purchases', icon: FileText },
+              { to: '/accounting', label: 'Accounting', icon: FileText },
+              { to: '/reports', label: 'Reports', icon: FileText },
+              { to: '/worker-activity', label: 'Worker Activity', icon: Activity },
+              { to: '/employees', label: 'Employees', icon: Users },
+              { to: '/settings', label: 'Settings', icon: Settings },
+            ].map((item) => {
+              const Icon = item.icon;
+              const isActive = item.to === '/' ? location.pathname === '/' : location.pathname.startsWith(item.to);
+              return (
+                <li key={item.to}>
+                  <Link
+                    to={item.to}
+                    className={`flex items-center px-3 py-2 text-sm font-medium rounded-md transition-colors ${
+                      isActive
+                        ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-400 font-semibold'
+                        : 'text-gray-700 hover:text-gray-900 hover:bg-gray-50 dark:text-zinc-300 dark:hover:bg-zinc-800 dark:hover:text-white'
+                    }`}
+                  >
+                    <Icon className={`mr-3 h-5 w-5 ${isActive ? 'text-indigo-600 dark:text-indigo-400' : 'text-gray-400'}`} />
+                    {item.label}
+                  </Link>
+                </li>
+              );
+            })}
           </ul>
         </nav>
         <div className="p-4 border-t border-gray-200 dark:border-zinc-800">
