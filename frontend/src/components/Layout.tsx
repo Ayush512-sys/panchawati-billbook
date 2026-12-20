@@ -129,17 +129,19 @@ export default function Layout() {
 
       {/* Main content */}
       <main className="flex-1 flex flex-col min-w-0 min-h-0 overflow-hidden pb-16 md:pb-0 relative">
-        <header className="h-16 flex-none flex items-center justify-between px-4 bg-white border-b border-gray-200 dark:bg-zinc-900 dark:border-zinc-800 md:hidden z-10 relative">
-          <div className="flex items-center space-x-2">
-            <h1 className="text-xl font-bold dark:text-white">BillBook</h1>
-            {renderSyncPill()}
-          </div>
-          <div className="flex items-center space-x-2">
-            <button onClick={logout} className="p-2 text-gray-400 hover:text-gray-500">
-               <LogOut className="h-5 w-5" />
-            </button>
-          </div>
-        </header>
+        {!location.pathname.startsWith('/inventory') && (
+          <header className="h-14 flex-none flex items-center justify-between px-4 bg-white border-b border-gray-200 dark:bg-zinc-900 dark:border-zinc-800 md:hidden z-10 relative">
+            <div className="flex items-center space-x-2">
+              <h1 className="text-lg font-bold dark:text-white">BillBook</h1>
+              {renderSyncPill()}
+            </div>
+            <div className="flex items-center space-x-2">
+              <button onClick={logout} className="p-2 text-gray-400 hover:text-gray-500">
+                 <LogOut className="h-5 w-5" />
+              </button>
+            </div>
+          </header>
+        )}
 
         {/* Mobile slide-out menu */}
         {isMobileMenuOpen && (
@@ -219,7 +221,7 @@ export default function Layout() {
           </div>
         )}
 
-        <div className="flex-1 min-h-0 h-full overflow-y-auto bg-gray-50 dark:bg-zinc-950 relative custom-scrollbar pb-24 md:pb-0">
+        <div className="flex-1 min-h-0 h-full overflow-y-auto bg-gray-50 dark:bg-zinc-950 relative custom-scrollbar">
           <Outlet />
         </div>
       </main>
