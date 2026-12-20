@@ -5,6 +5,7 @@ import Login from './pages/Login';
 import WorkerLogin from './pages/WorkerLogin';
 import WorkerPortal from './pages/WorkerPortal';
 import WorkerActivity from './pages/WorkerActivity';
+import BillScannerDashboard from './pages/BillScannerDashboard';
 import Dashboard from './pages/Dashboard';
 import Inventory from './pages/Inventory';
 import Billing from './pages/Billing';
@@ -34,6 +35,7 @@ function App() {
           <Route path="suppliers" element={<Suppliers />} />
           <Route path="sales" element={<Sales />} />
           <Route path="purchases" element={<Purchases />} />
+          <Route path="bill-scanner" element={<BillScannerDashboard />} />
           <Route path="accounting" element={<Accounting />} />
           <Route path="reports" element={<Reports />} />
           <Route path="worker-activity" element={<WorkerActivity />} />

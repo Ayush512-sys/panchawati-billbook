@@ -3,7 +3,7 @@ import { useState, useEffect } from 'react';
 import { useAuthStore } from '../store/useAuthStore';
 import { useSyncStore } from '../utils/offlineSync';
 import { useDataStore } from '../store/useDataStore';
-import { Package, LayoutDashboard, Users, FileText, Settings, LogOut, ScanLine, Menu, X, Receipt, RefreshCw, CloudOff, Activity } from 'lucide-react';
+import { Package, LayoutDashboard, Users, FileText, Settings, LogOut, ScanLine, Menu, X, Receipt, RefreshCw, CloudOff, Activity, Sparkles } from 'lucide-react';
 import { MobileScanner } from './scanner/MobileScanner';
 import api from '../api';
 
@@ -88,6 +88,7 @@ export default function Layout() {
               { to: '/suppliers', label: 'Suppliers', icon: Users },
               { to: '/sales', label: 'Sales', icon: FileText },
               { to: '/purchases', label: 'Purchases', icon: FileText },
+              { to: '/bill-scanner', label: 'AI Bill Scanner', icon: Sparkles },
               { to: '/accounting', label: 'Accounting', icon: FileText },
               { to: '/reports', label: 'Reports', icon: FileText },
               { to: '/worker-activity', label: 'Worker Activity', icon: Activity },
@@ -184,6 +185,10 @@ export default function Layout() {
                   <Link to="/purchases" onClick={() => setIsMobileMenuOpen(false)} className="group flex items-center px-2 py-2 text-base font-medium rounded-md text-gray-900 hover:bg-gray-50 hover:text-gray-900 dark:text-zinc-100 dark:hover:bg-zinc-800">
                     <FileText className="mr-4 h-6 w-6 text-gray-400 group-hover:text-gray-500" />
                     Purchases
+                  </Link>
+                  <Link to="/bill-scanner" onClick={() => setIsMobileMenuOpen(false)} className="group flex items-center px-2 py-2 text-base font-bold rounded-md text-indigo-700 bg-indigo-50 hover:bg-indigo-100 dark:text-indigo-300 dark:bg-indigo-950/30">
+                    <Sparkles className="mr-4 h-6 w-6 text-indigo-600" />
+                    AI Bill Scanner
                   </Link>
                   <Link to="/accounting" onClick={() => setIsMobileMenuOpen(false)} className="group flex items-center px-2 py-2 text-base font-medium rounded-md text-gray-900 hover:bg-gray-50 hover:text-gray-900 dark:text-zinc-100 dark:hover:bg-zinc-800">
                     <FileText className="mr-4 h-6 w-6 text-gray-400 group-hover:text-gray-500" />

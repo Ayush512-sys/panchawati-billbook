@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Search, Plus, ArrowLeft, Trash2, Tag, FileText, Send, Sparkles, Printer } from 'lucide-react';
 import api from '../api';
 import WhatsAppOrderModal from '../components/WhatsAppOrderModal';
@@ -6,6 +7,7 @@ import BillScannerModal from '../components/BillScannerModal';
 import BatchBarcodeModal from '../components/BatchBarcodeModal';
 
 export default function Purchases() {
+  const navigate = useNavigate();
   const [view, setView] = useState<'list' | 'add'>('list');
   const [bills, setBills] = useState<any[]>([]);
   const [suppliers, setSuppliers] = useState<any[]>([]);
@@ -347,11 +349,11 @@ export default function Purchases() {
         <h2 className="text-2xl font-bold text-gray-900 dark:text-white">Purchase Bills</h2>
         <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
           <button 
-            onClick={() => setIsBillScannerOpen(true)}
+            onClick={() => navigate('/bill-scanner')}
             className="flex-1 sm:flex-none flex items-center justify-center px-4 py-2 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white rounded-lg text-sm font-bold shadow-md transition-all active:scale-95"
-            title="Upload Wholesaler Bill to Auto-Add Stock & Print Barcodes"
+            title="Open AI Auto Bill Scanner Dashboard"
           >
-            <Sparkles className="mr-2 h-4 w-4" /> AI Inward: Scan Bill
+            <Sparkles className="mr-2 h-4 w-4" /> AI Bill Scanner
           </button>
           <button 
             onClick={() => setIsWhatsAppModalOpen(true)}

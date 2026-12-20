@@ -43,10 +43,16 @@ export default function Dashboard() {
 
   return (
     <div className="space-y-6">
-      <div className="flex items-center justify-between">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-2xl font-bold tracking-tight text-gray-900 dark:text-white">Dashboard</h2>
-        <div className="flex items-center space-x-4">
-          <div className="flex items-center text-gray-500 text-sm">
+        <div className="flex items-center space-x-3">
+          <button
+            onClick={() => navigate('/bill-scanner')}
+            className="px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl shadow-sm transition-colors"
+          >
+            ✨ AI Bill Scanner
+          </button>
+          <div className="hidden sm:flex items-center text-gray-500 text-sm">
             <span className="mr-2">Last Update: {new Date().toLocaleDateString('en-GB', { day: '2-digit', month: 'short', year: 'numeric' })} | {new Date().toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' })}</span>
             <button className="text-blue-600 hover:text-blue-700">↻</button>
           </div>

@@ -7,6 +7,7 @@ interface InwardItem {
   name: string;
   code?: string;
   quantity: number;
+  print_count?: number;
   selling_price: number;
   purchase_price?: number;
 }
@@ -51,7 +52,7 @@ export default function BatchBarcodeModal({ isOpen, onClose, items }: BatchBarco
   // Compute printable labels list
   const labelsToPrint: { item: InwardItem; index: number }[] = [];
   items.forEach((item) => {
-    const count = printMultiples ? Math.max(1, item.quantity) : 1;
+    const count = printMultiples ? Math.max(1, item.print_count ?? item.quantity) : 1;
     for (let i = 0; i < count; i++) {
       labelsToPrint.push({ item, index: i + 1 });
     }
@@ -155,7 +156,7 @@ export default function BatchBarcodeModal({ isOpen, onClose, items }: BatchBarco
                   printMultiples ? 'bg-indigo-600 text-white' : 'text-gray-600 dark:text-zinc-300'
                 }`}
               >
-                1 Sticker Per Piece ({items.reduce((s, i) => s + (i.quantity || 1), 0)})
+                1 Sticker Per Piece ({items.reduce((s, i) => s + (i.print_count ?? i.quantity ?? 1), 0)})
               </button>
               <button
                 type="button"
@@ -201,7 +202,7 @@ export default function BatchBarcodeModal({ isOpen, onClose, items }: BatchBarco
                       ₹{item.selling_price?.toLocaleString('en-IN') || 0}
                     </span>
                     <span className="text-[10px] text-gray-400 mt-0.5">
-                      Qty: {item.quantity} pcs
+                      Added: {item.quantity} pcs{item.print_count !== undefined && item.print_count !== item.quantity ? ` • Print: ${item.print_count}` : ''}
                     </span>
                   </div>
                 ))}
