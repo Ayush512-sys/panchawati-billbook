@@ -37,13 +37,8 @@ export default function Layout() {
     warmup();
   }, [token]);
 
-  if (!user) {
+  if (!user || user.role !== 'Admin') {
     return <Navigate to="/login" replace />;
-  }
-
-  // Strictly isolate non-Admin users (Workers / Staff) to the Worker Scanner Portal
-  if (user.role !== 'Admin') {
-    return <Navigate to="/worker" replace />;
   }
 
   const renderSyncPill = () => (

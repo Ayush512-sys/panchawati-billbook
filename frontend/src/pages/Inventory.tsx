@@ -368,32 +368,32 @@ export default function Inventory() {
         {/* Right Pane: Full Detail View on Mobile & Desktop */}
         <div ref={detailPaneRef} className="flex-1 min-w-0 h-full min-h-0 flex flex-col bg-[#f8f9fa] dark:bg-zinc-950 overflow-y-auto print:hidden">
           
-          {/* Header */}
-          <div className="bg-white dark:bg-zinc-900 px-4 sm:px-6 py-4 border-b border-gray-200 dark:border-zinc-800 sticky top-0 z-10 shadow-sm">
+          {/* Header (Non-sticky so details are never covered on scroll) */}
+          <div className="bg-white dark:bg-zinc-900 px-4 sm:px-6 pt-3 pb-0 border-b border-gray-200 dark:border-zinc-800 shadow-sm flex-shrink-0">
             
             {/* Mobile Top Return Bar */}
-            <div className="flex md:hidden items-center justify-between pb-3 mb-3 border-b border-gray-100 dark:border-zinc-800">
+            <div className="flex md:hidden items-center justify-between pb-2.5 mb-2.5 border-b border-gray-100 dark:border-zinc-800">
               <button 
                 onClick={() => setSelectedProduct(null)} 
-                className="flex items-center text-xs font-bold text-indigo-600 dark:text-indigo-400 py-1.5 px-3 bg-indigo-50 dark:bg-zinc-800 rounded-lg active:scale-95 transition-transform"
+                className="flex items-center text-xs font-bold text-indigo-600 dark:text-indigo-400 py-1 px-2.5 bg-indigo-50 dark:bg-zinc-800 rounded-lg active:scale-95 transition-transform"
               >
-                <ArrowLeft className="w-4 h-4 mr-1.5" /> Back to Stock
+                <ArrowLeft className="w-4 h-4 mr-1" /> Back to Stock
               </button>
               <span className="text-xs font-mono font-medium text-gray-500">
                 {selectedProduct.code || selectedProduct.item_code || `ID: ${selectedProduct.id}`}
               </span>
             </div>
 
-            <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-4">
+            <div className="flex flex-col md:flex-row justify-between items-start md:items-center mb-3 gap-2">
               <div className="flex items-center flex-wrap gap-2">
                 <button 
                   onClick={() => setSelectedProduct(null)} 
-                  className="hidden md:inline-flex mr-2 text-gray-500 hover:text-gray-900 dark:hover:text-white transition-colors"
+                  className="hidden md:inline-flex mr-1 text-gray-500 hover:text-gray-900 dark:hover:text-white transition-colors"
                   title="Back to list"
                 >
                   <ArrowLeft className="w-5 h-5" />
                 </button>
-                <h2 className="text-lg sm:text-xl font-bold text-gray-900 dark:text-white uppercase truncate mr-2">{selectedProduct.name}</h2>
+                <h2 className="text-base sm:text-lg font-bold text-gray-900 dark:text-white uppercase truncate mr-2">{selectedProduct.name}</h2>
                 {totalQty <= 0 ? (
                   <span className="inline-flex items-center px-2.5 py-0.5 rounded text-xs font-semibold bg-red-100 text-red-800 dark:bg-red-900/30 dark:text-red-400">
                     Out of Stock
@@ -467,7 +467,7 @@ export default function Inventory() {
           </div>
 
           {/* Tab Content */}
-          <div className="p-4 md:p-6 flex-1 overflow-auto pb-24 md:pb-8">
+          <div className="p-4 md:p-6 pb-24 md:pb-8">
             {activeTab === 'Item Details' && (
               <div className="space-y-5">
                 
@@ -687,14 +687,14 @@ export default function Inventory() {
   return (
     <div className="flex flex-col h-full min-h-0 bg-[#f8f9fa] dark:bg-zinc-950 font-sans relative md:overflow-hidden overflow-y-auto">
       {/* Desktop Header */}
-      <div className="hidden md:flex flex-none justify-between items-center px-6 py-4 bg-white dark:bg-zinc-900 border-b border-gray-200 dark:border-zinc-800 sticky top-0 z-20 shadow-sm">
+      <div className="hidden md:flex flex-none justify-between items-center px-6 py-3 bg-white dark:bg-zinc-900 border-b border-gray-200 dark:border-zinc-800 shadow-sm">
         <div>
-          <h1 className="text-2xl font-bold text-gray-900 dark:text-white uppercase tracking-tight">Stock Management</h1>
-          <p className="text-xs text-gray-500 dark:text-gray-400">
+          <h1 className="text-xl font-bold text-gray-900 dark:text-white uppercase tracking-tight">Stock Management</h1>
+          <p className="text-[11px] text-gray-500 dark:text-gray-400">
             Showing {paginatedProducts.length} of {filteredProducts.length} items • Manage spare parts & barcodes
           </p>
         </div>
-        <div className="flex items-center space-x-2.5">
+        <div className="flex items-center space-x-2">
           <button
             onClick={() => fetchData(true)}
             className="p-2 border border-gray-300 dark:border-zinc-700 text-gray-600 dark:text-zinc-300 bg-white dark:bg-zinc-800 hover:bg-gray-50 dark:hover:bg-zinc-700 rounded-lg shadow-sm"
@@ -704,46 +704,46 @@ export default function Inventory() {
           </button>
           <button 
             onClick={() => setIsBillScannerOpen(true)}
-            className="flex items-center px-4 py-2 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white rounded-lg text-sm font-bold shadow-md transition-all active:scale-95"
+            className="flex items-center px-3.5 py-1.5 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white rounded-lg text-xs font-bold shadow-md transition-all active:scale-95"
             title="Scan purchase bill to auto-add stock & print barcodes"
           >
-            <Sparkles className="w-4 h-4 mr-1.5" />
+            <Sparkles className="w-3.5 h-3.5 mr-1.5" />
             AI Inward Bill
           </button>
 
           <button 
-            className="flex items-center px-3.5 py-2 bg-[#25D366] hover:bg-[#128C7E] text-white rounded-lg text-sm font-bold transition-colors shadow-sm"
+            className="flex items-center px-3 py-1.5 bg-[#25D366] hover:bg-[#128C7E] text-white rounded-lg text-xs font-bold transition-colors shadow-sm"
             onClick={handleOpenLowStockWhatsAppOrder}
             title="Create WhatsApp Purchase Order for Low Stock"
           >
-            <Send className="w-4 h-4 mr-1.5" />
+            <Send className="w-3.5 h-3.5 mr-1.5" />
             WhatsApp Reorder
           </button>
           
           <button 
-            className="flex items-center px-3.5 py-2 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-sm font-semibold transition-colors shadow-sm"
+            className="flex items-center px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-semibold transition-colors shadow-sm"
             onClick={() => setIsCreateModalOpen(true)}
           >
-            <Plus className="w-4 h-4 mr-1.5" />
+            <Plus className="w-3.5 h-3.5 mr-1.5" />
             Create Item
           </button>
           
           <button 
-            className="flex items-center px-3.5 py-2 border border-gray-300 text-gray-700 bg-white hover:bg-gray-50 rounded-lg text-sm font-medium transition-colors dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-700 shadow-sm"
+            className="flex items-center px-3 py-1.5 border border-gray-300 text-gray-700 bg-white hover:bg-gray-50 rounded-lg text-xs font-medium transition-colors dark:bg-zinc-800 dark:border-zinc-700 dark:text-zinc-300 dark:hover:bg-zinc-700 shadow-sm"
             onClick={() => setIsCategoryModalOpen(true)}
           >
-            <FolderTree className="w-4 h-4 mr-1.5" />
+            <FolderTree className="w-3.5 h-3.5 mr-1.5" />
             Categories
           </button>
         </div>
       </div>
 
-      {/* Mobile Header */}
-      <div className="md:hidden flex flex-col px-4 py-3 bg-white dark:bg-zinc-900 border-b border-gray-200 dark:border-zinc-800 sticky top-0 z-20 shadow-sm">
+      {/* Mobile Header (Non-sticky so items aren't covered while scrolling) */}
+      <div className="md:hidden flex flex-col px-3 py-2.5 bg-white dark:bg-zinc-900 border-b border-gray-200 dark:border-zinc-800 flex-shrink-0 shadow-sm">
         <div className="flex items-center justify-between">
           <div>
-            <h1 className="text-lg font-bold text-gray-900 dark:text-white">Stock & Items</h1>
-            <p className="text-[11px] text-gray-500 dark:text-gray-400">{products.length} products in stock</p>
+            <h1 className="text-base font-bold text-gray-900 dark:text-white">Stock & Items</h1>
+            <p className="text-[10px] text-gray-500 dark:text-gray-400">{products.length} products</p>
           </div>
           <div className="flex items-center space-x-1.5">
             <button 
@@ -777,20 +777,19 @@ export default function Inventory() {
       </div>
 
       {/* Main Content Area */}
-      <div className="p-3 sm:p-4 md:p-6 md:flex-1 md:min-h-0 flex flex-col pb-32">
-        {/* KPI Cards */}
-        {/* Desktop KPI Cards */}
-        <div className="hidden md:grid grid-cols-3 gap-6 mb-6 flex-shrink-0">
-          <div className="border border-indigo-100 rounded-xl p-4 bg-indigo-50/30 dark:border-indigo-900/30 dark:bg-indigo-900/10">
-            <p className="text-xs text-gray-500 font-medium mb-1">Total Stock Value</p>
-            <p className="text-xl font-bold text-gray-900 dark:text-white">₹ {totalStockValue.toLocaleString('en-IN')}</p>
+      <div className="p-3 sm:p-4 md:flex-1 md:min-h-0 flex flex-col pb-24 md:pb-4">
+        {/* Compact Desktop KPI Cards */}
+        <div className="hidden md:grid grid-cols-3 gap-4 mb-3 flex-shrink-0">
+          <div className="border border-indigo-100 rounded-xl px-4 py-2.5 bg-indigo-50/30 dark:border-indigo-900/30 dark:bg-indigo-900/10 flex items-center justify-between">
+            <p className="text-xs text-gray-500 font-medium">Total Stock Value</p>
+            <p className="text-lg font-bold text-gray-900 dark:text-white">₹ {totalStockValue.toLocaleString('en-IN')}</p>
           </div>
           <div 
             onClick={() => setShowLowStockOnly(!showLowStockOnly)}
-            className={`border rounded-xl p-4 cursor-pointer transition-colors ${showLowStockOnly ? 'border-orange-300 bg-orange-100 dark:bg-orange-900/40 dark:border-orange-700' : 'border-orange-100 bg-orange-50/30 dark:border-orange-900/30 dark:bg-orange-900/10 hover:bg-orange-50 dark:hover:bg-orange-900/20'}`}
+            className={`border rounded-xl px-4 py-2.5 cursor-pointer transition-colors flex items-center justify-between ${showLowStockOnly ? 'border-orange-300 bg-orange-100 dark:bg-orange-900/40 dark:border-orange-700' : 'border-orange-100 bg-orange-50/30 dark:border-orange-900/30 dark:bg-orange-900/10 hover:bg-orange-50 dark:hover:bg-orange-900/20'}`}
           >
-            <p className="text-xs text-gray-500 font-medium mb-1">Low Stock Items {showLowStockOnly && '(Filtered)'}</p>
-            <p className="text-xl font-bold text-orange-600">{lowStockCount}</p>
+            <p className="text-xs text-gray-500 font-medium">Low Stock {showLowStockOnly && '(Filtered)'}</p>
+            <p className="text-lg font-bold text-orange-600">{lowStockCount}</p>
           </div>
           <div 
             onClick={() => {
@@ -799,33 +798,33 @@ export default function Inventory() {
               setCatInput('');
               setSelectedCategoryFilter('');
             }}
-            className={`border rounded-xl p-4 cursor-pointer transition-colors ${!showLowStockOnly && !searchTerm && !selectedCategoryFilter ? 'border-green-300 bg-green-100 dark:bg-green-900/40 dark:border-green-700' : 'border-green-100 bg-green-50/30 dark:border-green-900/30 dark:bg-green-900/10 hover:bg-green-50 dark:hover:bg-green-900/20'}`}
+            className={`border rounded-xl px-4 py-2.5 cursor-pointer transition-colors flex items-center justify-between ${!showLowStockOnly && !searchTerm && !selectedCategoryFilter ? 'border-green-300 bg-green-100 dark:bg-green-900/40 dark:border-green-700' : 'border-green-100 bg-green-50/30 dark:border-green-900/30 dark:bg-green-900/10 hover:bg-green-50 dark:hover:bg-green-900/20'}`}
           >
-            <p className="text-xs text-gray-500 font-medium mb-1">Total Items {!showLowStockOnly && !searchTerm && !selectedCategoryFilter && '(Active)'}</p>
-            <p className="text-xl font-bold text-gray-900 dark:text-white">{products.length}</p>
+            <p className="text-xs text-gray-500 font-medium">Total Items {!showLowStockOnly && !searchTerm && !selectedCategoryFilter && '(Active)'}</p>
+            <p className="text-lg font-bold text-gray-900 dark:text-white">{products.length}</p>
           </div>
         </div>
 
-        {/* Mobile KPI Cards */}
-        <div className="md:hidden grid grid-cols-2 gap-2.5 mb-4">
-          <div className="p-3 bg-white border border-gray-200 shadow-sm dark:border-zinc-800 dark:bg-zinc-900 rounded-xl">
-            <span className="text-[11px] text-gray-500 dark:text-gray-400 block mb-0.5">Stock Value</span>
-            <div className="text-base font-bold text-gray-900 dark:text-white">₹ {totalStockValue.toLocaleString('en-IN', {maximumFractionDigits: 0})}</div>
+        {/* Compact Mobile KPI Cards */}
+        <div className="md:hidden grid grid-cols-2 gap-2 mb-3">
+          <div className="px-3 py-2 bg-white border border-gray-200 shadow-sm dark:border-zinc-800 dark:bg-zinc-900 rounded-xl">
+            <span className="text-[10px] text-gray-500 dark:text-gray-400 block">Stock Value</span>
+            <div className="text-sm font-bold text-gray-900 dark:text-white">₹ {totalStockValue.toLocaleString('en-IN', {maximumFractionDigits: 0})}</div>
           </div>
           
           <div 
             onClick={() => setShowLowStockOnly(!showLowStockOnly)}
-            className={`p-3 border rounded-xl shadow-sm transition-colors ${showLowStockOnly ? 'bg-orange-50 border-orange-300 dark:bg-orange-900/30' : 'bg-white border-gray-200 dark:border-zinc-800 dark:bg-zinc-900'}`}
+            className={`px-3 py-2 border rounded-xl shadow-sm transition-colors ${showLowStockOnly ? 'bg-orange-50 border-orange-300 dark:bg-orange-900/30' : 'bg-white border-gray-200 dark:border-zinc-800 dark:bg-zinc-900'}`}
           >
-            <span className="text-[11px] text-orange-600 dark:text-orange-400 font-semibold block mb-0.5">
+            <span className="text-[10px] text-orange-600 dark:text-orange-400 font-semibold block">
               ⚠️ Low Stock {showLowStockOnly && '✓'}
             </span>
-            <div className="text-base font-bold text-orange-600 dark:text-orange-400">{lowStockCount} Items</div>
+            <div className="text-sm font-bold text-orange-600 dark:text-orange-400">{lowStockCount} Items</div>
           </div>
         </div>
 
         {/* Action Toolbar */}
-        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 md:bg-white md:dark:bg-zinc-900 md:p-3 md:rounded-xl md:border md:border-gray-200 md:dark:border-zinc-800 flex-shrink-0 mb-4">
+        <div className="flex flex-col md:flex-row justify-between items-start md:items-center gap-3 md:bg-white md:dark:bg-zinc-900 md:p-2.5 md:rounded-xl md:border md:border-gray-200 md:dark:border-zinc-800 flex-shrink-0 mb-3">
           <div className="flex flex-1 items-center space-x-2 w-full">
             <div className="relative flex-1 md:max-w-md">
               <div className="absolute inset-y-0 left-0 pl-3 flex items-center pointer-events-none">

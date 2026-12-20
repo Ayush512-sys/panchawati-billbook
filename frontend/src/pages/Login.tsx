@@ -10,6 +10,7 @@ export default function Login() {
   const [error, setError] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const login = useAuthStore((state) => state.login);
+  const loginWorker = useAuthStore((state) => state.loginWorker);
   const navigate = useNavigate();
 
   const handleFillDemo = () => {
@@ -24,10 +25,11 @@ export default function Login() {
     setIsLoading(true);
     try {
       const { data } = await api.post('/auth/login', { email: email.trim(), password });
-      login(data.user, data.token);
       if (data.user?.role !== 'Admin') {
+        loginWorker(data.user, data.token);
         navigate('/worker');
       } else {
+        login(data.user, data.token);
         navigate('/');
       }
     } catch (err: any) {
