@@ -544,10 +544,10 @@ function parseInvoiceFromRawText(rawText: string): ParsedBillData {
       }
     }
 
-    // 3) Indian Tally / Busy GST Spare-Parts Row Anchored by HSN (4-8 digits) or trailing numbers
+    // 3) Indian Tally / Busy GST Spare-Parts Row Anchored by HSN (8-digit HSN or 4-8 digit HSN before GST%)
     const cleanTextRow = line.replace(/\s*\|\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
     const hsnRowMatch = cleanTextRow.match(
-      /^(?:(\d{1,3})\s+)?(.+?)\s+(\d{4,8})\s+(?:\d{1,2}\s*%?\s+)?(.+)$/i
+      /^(?:(\d{1,3})\s+)?(.+?)\s+(\d{8}|\d{4,7}(?=\s+\d{1,2}\s*%))\s+(?:\d{1,2}\s*%?\s+)?(.+)$/i
     );
     if (hsnRowMatch) {
       const srVal = hsnRowMatch[1] ? parseInt(hsnRowMatch[1], 10) : null;
