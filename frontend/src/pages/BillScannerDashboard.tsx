@@ -768,6 +768,34 @@ export default function BillScannerDashboard() {
         </div>
       )}
 
+      {/* Honest AI Key Notice when no Vision API Key is connected yet */}
+      {!geminiApiKey && !openAiApiKey && (step === 'upload' || (step === 'verify' && scanEngineUsed.includes('ocr'))) && (
+        <div className="p-3.5 bg-amber-50 dark:bg-amber-950/30 border border-amber-300 dark:border-amber-800 rounded-xl text-xs text-amber-900 dark:text-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div className="flex items-start gap-2">
+            <AlertTriangle className="w-4 h-4 text-amber-600 flex-shrink-0 mt-0.5" />
+            <div>
+              <strong>AI Vision Key Not Connected Yet:</strong> Digital PDFs work cleanly, but camera photos of long 40+ item bills with pen ticks need a free{' '}
+              <a
+                href="https://aistudio.google.com/apikey"
+                target="_blank"
+                rel="noreferrer"
+                className="underline font-bold"
+              >
+                Google Gemini API key
+              </a>{' '}
+              for 99% extraction instead of basic browser OCR.
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowApiKeyDrawer(true)}
+            className="px-3 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold whitespace-nowrap"
+          >
+            Paste Free Gemini Key &rarr;
+          </button>
+        </div>
+      )}
+
       {/* ==================== STAGE 1: UPLOAD & HISTORY ==================== */}
       {step === 'upload' && (
         <div className="space-y-5">

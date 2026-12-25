@@ -148,7 +148,8 @@ async function callGeminiOnce(
       contents: [{ parts }],
       generationConfig: {
         response_mime_type: 'application/json',
-        temperature
+        temperature,
+        maxOutputTokens: 32768
       }
     })
   });
@@ -185,16 +186,17 @@ async function extractWithGemini(
   apiKey: string,
   files: FilePart[]
 ): Promise<{ parsed: ParsedBillData; modelUsed: string; passesRun: number }> {
-  const pass1Prompt = `You are a 99.9% accuracy OCR and automobile spare parts wholesale GST invoice extraction engine.
-Carefully inspect EVERY page and EVERY table row of this supplier purchase bill / tax invoice.
+  const pass1Prompt = `You are a 99.9% accuracy OCR and Indian automobile spare parts wholesale GST tax invoice extraction engine.
+Carefully inspect EVERY page and EVERY single line item row (even long 40 to 100 row bills) of this supplier purchase bill.
 
-STRICT ZERO-OMISSION RULES:
-1. Count every row using the printed serial number (sr_no: 1, 2, 3...) and record printed_item_count if visible in totals/footer. NEVER skip a single line item!
-2. Preserve exact OEM / Manufacturer Part Numbers (e.g. "0 242 135 515", "58510-1J000", "MND-102"). Distinguish 0 vs O, 1 vs 7 vs I, 5 vs S, 8 vs B carefully. If no part code column exists, return "".
-3. Distinguish Quantity (Qty / Billed Pcs) vs Free Qty vs Pack Size vs HSN code.
-4. Set unit_rate to the NET purchase rate per single piece (after trade discount if shown, before GST; or matching line_total / quantity). Record discount_percent separately too.
-5. Verify math on EVERY row: check quantity * net_rate matches line_total, and check sum(line_total) reconciles with subtotal / grand_total.
-6. Set ai_confidence (0..100) honestly per item.
+STRICT ZERO-OMISSION & INDIAN TALLY INVOICE RULES:
+1. Extract EVERY item row printed on the bill (do not stop after 3 or 10 rows — extract ALL 20, 40, 60+ rows from S.No 1 to the final row). Record printed_item_count if visible.
+2. Ignore handwritten red/blue pen ticks, slashes, stars, and handwritten notes overlaid on printed numbers — read the PRINTED text underneath them carefully.
+3. Preserve OEM / Manufacturer Part Numbers: on Indian Tally spare-parts invoices, "Description of Goods" often starts with a distributor/brand prefix + Part Code (e.g. "SM KT-2268UZ", "IN 51105", "UM AF2125PM", "EN 2610300401", "SKF 6004/VU350-RS1/MT33F9", "ROLON CBK SET TP 018"). Put that exact part code in "part_number" and the full item description in "description".
+4. If an item description wraps onto a second line (without HSN/Qty/Amount on the continuation line), merge the continuation text into the same item's description rather than splitting or skipping rows.
+5. Distinguish HSN/SAC (4-8 digits like 83012000), GST Rate (e.g. 18%), Quantity (e.g. 1 Nos, 15 Nos), printed Rate, Disc. % (e.g. 33%, 43%, 50%), and final Amount.
+6. Set unit_rate to the effective NET purchase rate per unit (matching line_total / quantity when GST/discount are accounted for, or printed rate after discount), record discount_percent & gst_percent, and set line_total to the exact Amount column printed on that row.
+7. Set ai_confidence (0..100) honestly per item.
 
 Return ONLY valid JSON (no markdown fences) matching this exact schema:
 {
@@ -542,8 +544,92 @@ function parseInvoiceFromRawText(rawText: string): ParsedBillData {
       }
     }
 
-    // 3) Free-text OCR row fallback: [sr] [part] <description> [hsn] <qty> [unit] <rate> [<total>]
-    const cleanTextRow = line.replace(/\s*\|\s*/g, ' ');
+    // 3) Indian Tally / Busy GST Spare-Parts Row Anchored by HSN (4-8 digits) or trailing numbers
+    const cleanTextRow = line.replace(/\s*\|\s*/g, ' ').replace(/\s{2,}/g, ' ').trim();
+    const hsnRowMatch = cleanTextRow.match(
+      /^(?:(\d{1,3})\s+)?(.+?)\s+(\d{4,8})\s+(?:\d{1,2}\s*%?\s+)?(.+)$/i
+    );
+    if (hsnRowMatch) {
+      const srVal = hsnRowMatch[1] ? parseInt(hsnRowMatch[1], 10) : null;
+      const leftDesc = hsnRowMatch[2].trim();
+      const hsnCode = hsnRowMatch[3];
+      const rightPart = hsnRowMatch[4];
+
+      // Extract numeric values from right side (ignoring unit words like Nos/Pcs/per)
+      const rightTokens = rightPart
+        .replace(/%/g, ' % ')
+        .split(/\s+/)
+        .filter(Boolean);
+
+      const numValues: { val: number; isPercent: boolean; raw: string }[] = [];
+      for (let t = 0; t < rightTokens.length; t++) {
+        const tok = rightTokens[t];
+        const parsed = parseFloat(tok.replace(/,/g, ''));
+        if (!isNaN(parsed)) {
+          const nextIsPct = rightTokens[t + 1] === '%' || tok.endsWith('%');
+          numValues.push({ val: parsed, isPercent: nextIsPct, raw: tok });
+        }
+      }
+
+      if (leftDesc.length >= 3 && numValues.length >= 2) {
+        const lineTotal = numValues[numValues.length - 1].val;
+        const pctTokens = numValues.filter((n) => n.isPercent && n.val <= 70).map((n) => n.val);
+        const nonPctTokens = numValues.slice(0, -1).filter((n) => !n.isPercent);
+
+        const discPct = pctTokens.length > 0 ? pctTokens[pctTokens.length - 1] : 0;
+        let qty = 1;
+        let rate = 0;
+
+        if (nonPctTokens.length >= 2) {
+          qty = Math.max(1, Math.round(nonPctTokens[0].val));
+          rate = nonPctTokens[nonPctTokens.length - 1].val;
+        } else if (nonPctTokens.length === 1) {
+          rate = nonPctTokens[0].val;
+        }
+
+        // Cross-check net rate after discount (+ tax exclusion if applicable)
+        const discFactor = discPct > 0 && discPct < 90 ? 1 - discPct / 100 : 1;
+        let netRate = rate > 0 ? Math.round(rate * discFactor * 100) / 100 : 0;
+        if (rate > 0 && lineTotal > 0) {
+          const taxExclRate = Math.round(((rate * discFactor) / 1.18) * 100) / 100;
+          if (Math.abs(taxExclRate * qty - lineTotal) < Math.abs(netRate * qty - lineTotal)) {
+            netRate = taxExclRate;
+          }
+          // Recover quantity mathematically if OCR misread qty (e.g. red pen tick turned 4 into 1)
+          const solvedQty = Math.round(lineTotal / Math.max(1, netRate));
+          if (solvedQty >= 1 && solvedQty <= 500 && Math.abs(solvedQty * netRate - lineTotal) <= Math.max(3, lineTotal * 0.03)) {
+            qty = solvedQty;
+          }
+        }
+        if (netRate <= 0 && lineTotal > 0) netRate = Math.round((lineTotal / qty) * 100) / 100;
+
+        const descTokens = leftDesc.split(/\s+/);
+        let partNo = '';
+        if (descTokens.length >= 2 && /^(SM|IN|UM|EN|SKF|ZDX|ROLON|TVS|MND|BOSCH)$/i.test(descTokens[0])) {
+          partNo = `${descTokens[0]} ${descTokens[1]}`.toUpperCase();
+        } else if (descTokens.length >= 1 && /[0-9\-]/.test(descTokens[0])) {
+          partNo = descTokens[0].toUpperCase();
+        }
+
+        if (lineTotal > 0 && netRate > 0) {
+          parsedItems.push({
+            sr_no: srVal,
+            part_number: partNo,
+            description: leftDesc.toUpperCase(),
+            hsn_code: hsnCode,
+            quantity: qty,
+            unit_rate: netRate,
+            discount_percent: discPct,
+            gst_percent: 18,
+            line_total: lineTotal,
+            ai_confidence: 88
+          });
+          continue;
+        }
+      }
+    }
+
+    // 4) Free-text OCR row fallback: [sr] [part] <description> [hsn] <qty> [unit] <rate> [<total>]
     const rowMatch = cleanTextRow.match(
       /^(?:(\d{1,3})[\.\)\s]+)?([A-Z0-9][A-Z0-9\-]{3,20}\s+)?(.+?)(?:\s+\d{4,8})?\s+(\d+(?:\.\d+)?)\s*(?:pcs|nos|pc|set|ltr|pkt|box)?\s+(?:rs\.?|₹)?(\d+(?:,\d{3})*(?:\.\d{1,2})?)(?:\s+(?:rs\.?|₹)?(\d+(?:,\d{3})*(?:\.\d{1,2})?))?$/i
     );
@@ -667,6 +753,7 @@ export const scanPurchaseBill = async (req: Request, res: Response) => {
 
     const matchedItems = (parsedData.items || []).map((item, index) => {
       const cleanPart = normalizeCode(item.part_number);
+      const strippedPart = cleanPart.replace(/^(SM|IN|UM|EN|ZDX|SKF)/, '');
       const cleanDesc = (item.description || '').trim().toLowerCase();
 
       let matched: (typeof existingProducts)[number] | undefined;
@@ -676,7 +763,7 @@ export const scanPurchaseBill = async (req: Request, res: Response) => {
       if (cleanPart.length >= 2) {
         matched = existingProducts.find((p) => {
           const candidates = [p.code, p.oem_number, p.barcode, p.sku].map(normalizeCode).filter(Boolean);
-          return candidates.includes(cleanPart);
+          return candidates.includes(cleanPart) || (strippedPart.length >= 4 && candidates.includes(strippedPart));
         });
         if (matched) {
           matchConfidence = 99;
@@ -687,7 +774,12 @@ export const scanPurchaseBill = async (req: Request, res: Response) => {
       if (!matched && cleanPart.length >= 5) {
         matched = existingProducts.find((p) => {
           const candidates = [p.code, p.oem_number, p.barcode].map(normalizeCode).filter((c) => c.length >= 5);
-          return candidates.some((c) => c.includes(cleanPart) || cleanPart.includes(c));
+          return candidates.some(
+            (c) =>
+              c.includes(cleanPart) ||
+              cleanPart.includes(c) ||
+              (strippedPart.length >= 5 && (c.includes(strippedPart) || strippedPart.includes(c)))
+          );
         });
         if (matched) {
           matchConfidence = 95;

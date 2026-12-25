@@ -716,9 +716,9 @@ export default function Inventory() {
               <RefreshCw className={`w-4 h-4 ${refreshing ? 'animate-spin' : ''}`} />
             </button>
             <button 
-              onClick={() => setIsBillScannerOpen(true)}
+              onClick={() => navigate('/bill-scanner')}
               className="flex items-center px-3.5 py-1.5 bg-gradient-to-r from-indigo-600 to-violet-600 hover:from-indigo-700 hover:to-violet-700 text-white rounded-lg text-xs font-bold shadow-md transition-all active:scale-95"
-              title="Scan purchase bill to auto-add stock & print barcodes"
+              title="Open AI Auto Bill Scanner Dashboard"
             >
               <Sparkles className="w-3.5 h-3.5 mr-1.5" />
               AI Inward Bill
@@ -763,9 +763,9 @@ export default function Inventory() {
 
           <div className="flex items-center space-x-1.5">
             <button 
-              onClick={() => setIsBillScannerOpen(true)}
+              onClick={() => navigate('/bill-scanner')}
               className="flex items-center px-2.5 py-1.5 bg-gradient-to-r from-indigo-600 to-violet-600 active:scale-95 text-white rounded-lg text-xs font-bold shadow-sm transition-transform"
-              title="Scan Inward Purchase Bill"
+              title="Open AI Auto Bill Scanner"
             >
               <Sparkles className="w-3.5 h-3.5 mr-1" /> Scan
             </button>
