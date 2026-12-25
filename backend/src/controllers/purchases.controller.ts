@@ -354,22 +354,25 @@ interface ColumnMap {
 }
 
 function detectColumnHeaders(cells: string[]): ColumnMap | null {
+  // Never confuse an actual item line containing decimals or 4+ digit codes with a header row
+  if (cells.some((c) => /\d{4,}|\.\d{2}/.test(c))) return null;
+
   const map: ColumnMap = {};
-  let hits = 0;
+  const mappedRoles = new Set<string>();
   cells.forEach((raw, idx) => {
     const c = raw.toLowerCase().trim();
-    if (/^(sr|sl|s\.?no|#)$/.test(c)) { map.sr = idx; hits++; }
-    else if (/(part\s*no|part\s*code|item\s*code|oem|sku|code)/.test(c)) { map.part = idx; hits++; }
-    else if (/(desc|particular|item\s*name|product|material)/.test(c)) { map.desc = idx; hits++; }
-    else if (/(hsn|sac)/.test(c)) { map.hsn = idx; hits++; }
-    else if (/(qty|qnty|quantity|pcs|nos)/.test(c)) { map.qty = idx; hits++; }
-    else if (/(mrp)/.test(c)) { map.mrp = idx; hits++; }
-    else if (/(rate|price|unit\s*price|basic)/.test(c) && !/gst|tax/.test(c)) { map.rate = idx; hits++; }
-    else if (/(disc)/.test(c)) { map.disc = idx; hits++; }
-    else if (/(gst|tax\s*%)/.test(c) && !/amt|amount|total|gstin/.test(c)) { map.gst = idx; hits++; }
-    else if (/(amount|amt|total|net\s*val|taxable)/.test(c)) { map.amount = idx; hits++; }
+    if (/^(sr|sl|s\.?no|#)$/.test(c)) { map.sr = idx; mappedRoles.add('sr'); }
+    else if (/(part\s*no|part\s*code|item\s*code|oem|sku|code)/.test(c)) { map.part = idx; mappedRoles.add('part'); }
+    else if (/(desc|particular|item\s*name|product|material)/.test(c)) { map.desc = idx; mappedRoles.add('desc'); }
+    else if (/(hsn|sac)/.test(c)) { map.hsn = idx; mappedRoles.add('hsn'); }
+    else if (/^(qty|qnty|quantity|pcs|nos)$/.test(c)) { map.qty = idx; mappedRoles.add('qty'); }
+    else if (/^mrp$/.test(c)) { map.mrp = idx; mappedRoles.add('mrp'); }
+    else if (/(rate|price|unit\s*price|basic)/.test(c) && !/gst|tax/.test(c)) { map.rate = idx; mappedRoles.add('rate'); }
+    else if (/(disc)/.test(c)) { map.disc = idx; mappedRoles.add('disc'); }
+    else if (/(gst|tax\s*%)/.test(c) && !/amt|amount|total|gstin/.test(c)) { map.gst = idx; mappedRoles.add('gst'); }
+    else if (/(amount|amt|total|net\s*val|taxable)/.test(c)) { map.amount = idx; mappedRoles.add('amount'); }
   });
-  return hits >= 2 && (map.qty !== undefined || map.rate !== undefined || map.amount !== undefined) ? map : null;
+  return mappedRoles.size >= 2 && (map.qty !== undefined || map.rate !== undefined || map.amount !== undefined) ? map : null;
 }
 
 function parseNumericToken(val?: string): number {
@@ -437,7 +440,9 @@ function parseInvoiceFromRawText(rawText: string): ParsedBillData {
   let activeHeaders: ColumnMap | null = null;
 
   for (const line of lines) {
-    const delimited = line.split(/\s*[|\t,]\s*/).filter((c) => c !== '');
+    // Strip thousands-separator commas inside numbers (e.g. 1,283.00 -> 1283.00) before CSV column splitting
+    const normalizedCommas = line.replace(/(\d),(?=\d{2,3}\b)/g, '$1');
+    const delimited = normalizedCommas.split(/\s*[|\t,]\s*/).filter((c) => c !== '');
     if (delimited.length >= 3) {
       const detected = detectColumnHeaders(delimited);
       if (detected) {
