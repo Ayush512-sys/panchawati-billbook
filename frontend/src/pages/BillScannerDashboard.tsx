@@ -29,6 +29,19 @@ import {
 import api from '../api';
 import { useDataStore } from '../store/useDataStore';
 import BatchBarcodeModal from '../components/BatchBarcodeModal';
+import {
+  enhanceImageForScan,
+  extractFromPdfFile,
+  runEnhancedTesseractOcr
+} from '../utils/invoiceExtractor';
+
+interface AuditReport {
+  passes_run: number;
+  serial_gaps: number[];
+  missing_count: number;
+  bad_math_rows: number;
+  avg_confidence: number;
+}
 
 interface SuggestedMatch {
   id: number;
@@ -43,6 +56,7 @@ interface SuggestedMatch {
 
 interface ScannedItem {
   temp_id: number;
+  sr_no?: number | null;
   included: boolean;
   part_number: string;
   description: string;
@@ -103,6 +117,7 @@ export default function BillScannerDashboard() {
 
   // Config & Locations
   const [geminiApiKey, setGeminiApiKey] = useState(localStorage.getItem('gemini_api_key') || '');
+  const [openAiApiKey, setOpenAiApiKey] = useState(localStorage.getItem('openai_api_key') || '');
   const [showApiKeyDrawer, setShowApiKeyDrawer] = useState(false);
   const [locations, setLocations] = useState<{ id: number; name: string }[]>([]);
   const [selectedLocationId, setSelectedLocationId] = useState<number>(1);
@@ -113,9 +128,11 @@ export default function BillScannerDashboard() {
   const [scanStatusText, setScanStatusText] = useState('Uploading & reading bill...');
   const [ocrProgress, setOcrProgress] = useState<number | null>(null);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
+  const [previewPageCount, setPreviewPageCount] = useState(1);
   const [showImagePreview, setShowImagePreview] = useState(true);
   const [error, setError] = useState('');
   const [scanEngineUsed, setScanEngineUsed] = useState('');
+  const [auditReport, setAuditReport] = useState<AuditReport | null>(null);
 
   // Parsed Invoice Data (Stage 3)
   const [supplierName, setSupplierName] = useState('');
@@ -174,30 +191,13 @@ export default function BillScannerDashboard() {
 
   const handleSaveApiKey = () => {
     localStorage.setItem('gemini_api_key', geminiApiKey.trim());
+    localStorage.setItem('openai_api_key', openAiApiKey.trim());
     setShowApiKeyDrawer(false);
-  };
-
-  const runLocalImageOcr = async (file: File): Promise<string> => {
-    setScanStatusText('Running built-in OCR reader on bill photo...');
-    setOcrProgress(0);
-    const { createWorker } = await import('tesseract.js');
-    const worker = await createWorker('eng', 1, {
-      logger: (m: any) => {
-        if (m.status === 'recognizing text' && typeof m.progress === 'number') {
-          setOcrProgress(Math.round(m.progress * 100));
-        }
-      }
-    });
-    const {
-      data: { text }
-    } = await worker.recognize(file);
-    await worker.terminate();
-    setOcrProgress(null);
-    return text || '';
   };
 
   const applyScannedPayload = (data: any) => {
     setScanEngineUsed(data.scan_engine || '');
+    setAuditReport(data.audit_report || null);
     setSupplierName(data.supplier_name || 'Wholesale Supplier');
     setSupplierGst(data.supplier_gst || '');
     setInvoiceNumber(data.invoice_number || `INV-${Date.now().toString().slice(-6)}`);
@@ -213,63 +213,135 @@ export default function BillScannerDashboard() {
     setStep('verify');
   };
 
-  const handleStartScan = async (file: File | null, isDemo = false, textOverride = '') => {
+  const handleStartScan = async (selectedFiles: File[] | null, isDemo = false, textOverride = '') => {
     setError('');
     setOcrProgress(null);
+    setAuditReport(null);
     setStep('scanning');
     setScanStatusText(
       isDemo
         ? 'Loading sample automobile spares invoice...'
         : textOverride
         ? 'Parsing & matching bill lines against inventory...'
-        : 'Analyzing bill with AI Vision & matching part codes...'
+        : 'Enhancing bill & running 2-Pass AI extraction...'
     );
 
-    if (file && file.type.startsWith('image/')) {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      setPreviewUrl(URL.createObjectURL(file));
-      setShowImagePreview(true);
-    } else if (!file) {
-      setPreviewUrl(null);
-    }
+    const hasAiKey = Boolean(geminiApiKey.trim() || openAiApiKey.trim());
+    let uploadFiles: File[] = [];
+    let pdfDigitalText = '';
+    let hasPdfDigital = false;
 
     try {
+      if (selectedFiles && selectedFiles.length > 0) {
+        const pdfFile = selectedFiles.find(
+          (f) => f.type === 'application/pdf' || f.name.toLowerCase().endsWith('.pdf')
+        );
+
+        if (pdfFile) {
+          setScanStatusText('Extracting exact table text & pages from PDF...');
+          const pdfRes = await extractFromPdfFile(pdfFile);
+          pdfDigitalText = pdfRes.digitalText;
+          hasPdfDigital = pdfRes.hasDigitalText;
+
+          // If digital PDF & no custom AI key, go straight to exact PDF vector parser!
+          if (hasPdfDigital && !hasAiKey) {
+            if (pdfRes.renderedImages[0]) {
+              if (previewUrl) URL.revokeObjectURL(previewUrl);
+              setPreviewUrl(URL.createObjectURL(pdfRes.renderedImages[0]));
+              setPreviewPageCount(pdfRes.renderedImages.length);
+              setShowImagePreview(true);
+            }
+            const form = new FormData();
+            form.append('rawText', pdfDigitalText);
+            form.append('sourceHint', 'pdf-vector');
+            form.append('location_id', String(selectedLocationId));
+            const res = await api.post('/purchases/scan-bill', form);
+            applyScannedPayload(res.data);
+            return;
+          }
+
+          uploadFiles = pdfRes.renderedImages.length > 0 ? pdfRes.renderedImages : [pdfFile];
+        } else {
+          setScanStatusText('Enhancing bill photo sharpness & contrast...');
+          uploadFiles = await Promise.all(selectedFiles.map((f) => enhanceImageForScan(f, false)));
+        }
+
+        const firstPreview = uploadFiles.find((f) => f.type.startsWith('image/')) || selectedFiles[0];
+        if (firstPreview && firstPreview.type.startsWith('image/')) {
+          if (previewUrl) URL.revokeObjectURL(previewUrl);
+          setPreviewUrl(URL.createObjectURL(firstPreview));
+          setPreviewPageCount(uploadFiles.length);
+          setShowImagePreview(true);
+        } else {
+          setPreviewUrl(null);
+          setPreviewPageCount(1);
+        }
+      } else {
+        setPreviewUrl(null);
+        setPreviewPageCount(1);
+      }
+
+      setScanStatusText(
+        isDemo
+          ? 'Loading sample automobile spares invoice...'
+          : textOverride
+          ? 'Parsing & matching bill lines against inventory...'
+          : 'Analyzing bill & running 2-Pass self-audit...'
+      );
+
       const formData = new FormData();
-      if (file) formData.append('billFile', file);
+      for (const uf of uploadFiles) {
+        formData.append('billFiles', uf);
+      }
       if (isDemo) formData.append('isDemo', 'true');
       if (textOverride) formData.append('rawText', textOverride);
       formData.append('location_id', String(selectedLocationId));
 
       const headers: any = { 'Content-Type': 'multipart/form-data' };
-      if (geminiApiKey.trim()) {
-        headers['x-gemini-api-key'] = geminiApiKey.trim();
-      }
+      if (geminiApiKey.trim()) headers['x-gemini-api-key'] = geminiApiKey.trim();
+      if (openAiApiKey.trim()) headers['x-openai-api-key'] = openAiApiKey.trim();
 
       const res = await api.post('/purchases/scan-bill', formData, { headers });
       applyScannedPayload(res.data);
     } catch (err: any) {
       const msg = err.response?.data?.error || err.message || '';
-      const needsOcrFallback =
-        file &&
-        file.type.startsWith('image/') &&
+      const needsFallback =
+        uploadFiles.length > 0 &&
         !textOverride &&
         !isDemo &&
         /api key|not configured|invalid/i.test(msg);
 
-      if (needsOcrFallback) {
+      if (needsFallback) {
         try {
-          const ocrText = await runLocalImageOcr(file);
-          if (ocrText.trim().length > 10) {
-            setScanStatusText('Matching extracted OCR items with catalog...');
-            const fallbackForm = new FormData();
-            fallbackForm.append('rawText', ocrText);
-            fallbackForm.append('location_id', String(selectedLocationId));
-            const fallbackRes = await api.post('/purchases/scan-bill', fallbackForm);
-            applyScannedPayload(fallbackRes.data);
+          if (hasPdfDigital && pdfDigitalText.trim()) {
+            const pdfForm = new FormData();
+            pdfForm.append('rawText', pdfDigitalText);
+            pdfForm.append('sourceHint', 'pdf-vector');
+            pdfForm.append('location_id', String(selectedLocationId));
+            const pdfFallbackRes = await api.post('/purchases/scan-bill', pdfForm);
+            applyScannedPayload(pdfFallbackRes.data);
             return;
           }
+
+          const imagePages = uploadFiles.filter((f) => f.type.startsWith('image/'));
+          if (imagePages.length > 0) {
+            setScanStatusText('Running high-contrast Table OCR on bill photo...');
+            setOcrProgress(0);
+            const ocrText = await runEnhancedTesseractOcr(imagePages, (pct) => setOcrProgress(pct));
+            setOcrProgress(null);
+            if (ocrText.trim().length > 10) {
+              setScanStatusText('Matching extracted OCR rows with catalog...');
+              const fallbackForm = new FormData();
+              fallbackForm.append('rawText', ocrText);
+              fallbackForm.append('sourceHint', 'ocr-enhanced');
+              fallbackForm.append('location_id', String(selectedLocationId));
+              const fallbackRes = await api.post('/purchases/scan-bill', fallbackForm);
+              applyScannedPayload(fallbackRes.data);
+              return;
+            }
+          }
         } catch (ocrErr: any) {
-          console.error('OCR fallback failed:', ocrErr);
+          console.error('OCR/PDF fallback failed:', ocrErr);
         }
       }
 
@@ -280,8 +352,8 @@ export default function BillScannerDashboard() {
   };
 
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
-    if (e.target.files && e.target.files[0]) {
-      handleStartScan(e.target.files[0], false);
+    if (e.target.files && e.target.files.length > 0) {
+      handleStartScan(Array.from(e.target.files), false);
       e.target.value = '';
     }
   };
@@ -586,13 +658,13 @@ export default function BillScannerDashboard() {
             type="button"
             onClick={() => setShowApiKeyDrawer(!showApiKeyDrawer)}
             className={`flex items-center gap-1.5 px-3 py-1.5 rounded-xl text-xs font-bold border transition-colors ${
-              geminiApiKey
+              geminiApiKey || openAiApiKey
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-700 dark:bg-emerald-950/30 dark:border-emerald-800 dark:text-emerald-300'
                 : 'bg-amber-50 border-amber-200 text-amber-800 dark:bg-amber-950/30 dark:border-amber-800 dark:text-amber-300'
             }`}
           >
             <Key className="w-3.5 h-3.5" />
-            {geminiApiKey ? 'Gemini Vision Active' : 'Set Gemini API Key'}
+            {geminiApiKey || openAiApiKey ? 'AI Vision Key Active (99%)' : 'Set AI Vision Key'}
           </button>
 
           {step !== 'upload' && (
@@ -608,34 +680,49 @@ export default function BillScannerDashboard() {
         </div>
       </div>
 
-      {/* Collapsible Gemini API Key Drawer */}
+      {/* Collapsible AI Vision API Key Drawer */}
       {showApiKeyDrawer && (
-        <div className="bg-white dark:bg-zinc-900 p-4 rounded-2xl border border-indigo-200 dark:border-indigo-900/50 shadow-sm space-y-2">
+        <div className="bg-white dark:bg-zinc-900 p-4 rounded-2xl border border-indigo-200 dark:border-indigo-900/50 shadow-sm space-y-3">
           <div className="flex justify-between items-center">
             <label className="text-xs font-bold text-gray-800 dark:text-zinc-200">
-              Google Gemini Vision API Key (Recommended for 99% Photo & PDF Accuracy)
+              AI Vision Engines (2-Pass Self-Audit for 99%+ Photo & Multi-Page Bill Accuracy)
             </label>
             <button onClick={() => setShowApiKeyDrawer(false)} className="text-gray-400 hover:text-gray-600">
               <X className="w-4 h-4" />
             </button>
           </div>
           <p className="text-[11px] text-gray-500 dark:text-zinc-400">
-            Without an API key, uploaded images automatically use built-in browser OCR fallback. Adding a free Gemini key enables AI table vision for multi-column GST invoices.
+            Digital Tally/Busy PDFs extract at 99% automatically without any key. For camera photos or handwritten bills, add a free Google Gemini key (or OpenAI key) once so 2-Pass AI Vision verifies every line item and serial number.
           </p>
-          <div className="flex gap-2">
-            <input
-              type="password"
-              placeholder="Paste AIzaSy... key"
-              value={geminiApiKey}
-              onChange={(e) => setGeminiApiKey(e.target.value)}
-              className="flex-1 px-3 py-2 border border-gray-300 dark:border-zinc-700 rounded-xl text-xs dark:bg-zinc-800 dark:text-white"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-gray-500 mb-1">Google Gemini API Key (Recommended)</label>
+              <input
+                type="password"
+                placeholder="AIzaSy..."
+                value={geminiApiKey}
+                onChange={(e) => setGeminiApiKey(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-300 dark:border-zinc-700 rounded-xl text-xs dark:bg-zinc-800 dark:text-white"
+              />
+            </div>
+            <div>
+              <label className="block text-[10px] font-bold uppercase text-gray-500 mb-1">OpenAI Vision API Key (Optional Backup)</label>
+              <input
+                type="password"
+                placeholder="sk-..."
+                value={openAiApiKey}
+                onChange={(e) => setOpenAiApiKey(e.target.value)}
+                className="w-full px-3 py-2 border border-gray-300 dark:border-zinc-700 rounded-xl text-xs dark:bg-zinc-800 dark:text-white"
+              />
+            </div>
+          </div>
+          <div className="flex justify-end">
             <button
               type="button"
               onClick={handleSaveApiKey}
               className="px-4 py-2 bg-indigo-600 hover:bg-indigo-700 text-white text-xs font-bold rounded-xl"
             >
-              Save Key
+              Save API Keys
             </button>
           </div>
         </div>
@@ -747,6 +834,7 @@ export default function BillScannerDashboard() {
                   <input
                     ref={fileInputRef}
                     type="file"
+                    multiple
                     accept="image/*,application/pdf"
                     className="hidden"
                     onChange={handleFileChange}
@@ -1067,11 +1155,30 @@ export default function BillScannerDashboard() {
                 </span>
               </div>
               <div className="flex items-center gap-2 text-[11px]">
+                {auditReport && (
+                  <span className="bg-white dark:bg-zinc-800 px-2 py-0.5 rounded font-bold text-indigo-600 dark:text-indigo-300">
+                    {auditReport.passes_run}-Pass Audit • {auditReport.avg_confidence}% Avg Confidence
+                  </span>
+                )}
                 <span className="bg-white dark:bg-zinc-800 px-2 py-0.5 rounded font-bold">
                   {existingCount} Existing Matched • {newCount} New Parts
                 </span>
               </div>
             </div>
+
+            {/* Missing Serial Number Alert */}
+            {auditReport && (auditReport.serial_gaps.length > 0 || auditReport.missing_count > 0) && (
+              <div className="p-3 rounded-xl border border-red-300 bg-red-50 dark:bg-red-950/30 dark:border-red-800 text-xs font-bold text-red-800 dark:text-red-300 flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 flex-shrink-0 text-red-600" />
+                <span>
+                  Row Completeness Warning:{' '}
+                  {auditReport.serial_gaps.length > 0
+                    ? `Serial number(s) #${auditReport.serial_gaps.join(', #')} appear missing between extracted lines.`
+                    : `${auditReport.missing_count} printed row(s) may be missing.`}{' '}
+                  Compare with the bill photo and click &quot;Add Missing Item&quot; if needed.
+                </span>
+              </div>
+            )}
           </div>
 
           {/* Main Split View: Optional Bill Photo + Extracted Items */}
@@ -1079,7 +1186,7 @@ export default function BillScannerDashboard() {
             {previewUrl && showImagePreview && (
               <div className="lg:col-span-4 bg-white dark:bg-zinc-900 p-3 rounded-2xl border border-gray-200 dark:border-zinc-800 shadow-sm h-fit lg:sticky lg:top-4">
                 <div className="text-[11px] font-bold uppercase text-gray-500 mb-2">
-                  Original Uploaded Bill Photo
+                  Original Uploaded Bill Photo {previewPageCount > 1 ? `(${previewPageCount} Pages)` : ''}
                 </div>
                 <img
                   src={previewUrl}
@@ -1124,6 +1231,9 @@ export default function BillScannerDashboard() {
                         />
                         <div className="flex-1 space-y-1.5">
                           <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-gray-100 dark:bg-zinc-800 text-gray-700 dark:text-zinc-300">
+                              #{item.sr_no || idx + 1}
+                            </span>
                             {!item.is_new ? (
                               <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300 uppercase">
                                 ✓ Existing Part ({item.match_reason || 'Matched'})

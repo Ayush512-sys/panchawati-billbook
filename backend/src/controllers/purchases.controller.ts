@@ -2,6 +2,7 @@ import { Request, Response } from 'express';
 import { prisma, io } from '../index';
 
 interface ParsedBillItem {
+  sr_no?: number | null;
   part_number?: string;
   description: string;
   brand?: string;
@@ -20,13 +21,19 @@ interface ParsedBillData {
   supplier_gst?: string;
   invoice_number: string;
   invoice_date?: string;
+  printed_item_count?: number | null;
   subtotal?: number;
   tax_amount?: number;
   grand_total: number;
   items: ParsedBillItem[];
 }
 
-const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash-latest'];
+interface FilePart {
+  buffer: Buffer;
+  mimeType: string;
+}
+
+const GEMINI_MODELS = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-pro', 'gemini-1.5-flash-latest'];
 
 const normalizeCode = (value?: string | null): string =>
   (value || '').trim().toUpperCase().replace(/[^A-Z0-9]/g, '');
@@ -52,34 +59,156 @@ const tokenSimilarity = (a: string, b: string): number => {
   return union > 0 ? overlap / union : 0;
 };
 
+function evaluateExtractionAudit(parsed: ParsedBillData) {
+  const items = Array.isArray(parsed.items) ? parsed.items : [];
+  const serials = items
+    .map((it) => Number(it.sr_no))
+    .filter((n) => Number.isInteger(n) && n > 0 && n < 500)
+    .sort((a, b) => a - b);
+
+  const serialGaps: number[] = [];
+  if (serials.length >= 2) {
+    const maxSr = Math.max(serials[serials.length - 1], Number(parsed.printed_item_count) || 0);
+    const serialSet = new Set(serials);
+    for (let s = 1; s <= maxSr; s++) {
+      if (!serialSet.has(s)) serialGaps.push(s);
+    }
+  }
+
+  let itemsSum = 0;
+  let badMathRows = 0;
+  for (const it of items) {
+    const qty = Math.max(1, Number(it.quantity) || 1);
+    const rate = Number(it.unit_rate) || 0;
+    const disc = Number(it.discount_percent) || 0;
+    const netExpected = qty * rate * (1 - disc / 100);
+    const lt = Number(it.line_total) || netExpected;
+    itemsSum += lt;
+    if (rate <= 0 || (Math.abs(netExpected - lt) > Math.max(3, lt * 0.05) && Math.abs(qty * rate - lt) > Math.max(3, lt * 0.05))) {
+      badMathRows++;
+    }
+  }
+
+  const printedSub = Number(parsed.subtotal) || 0;
+  const printedGrand = Number(parsed.grand_total) || 0;
+  const targetRef = printedSub > 0 && Math.abs(itemsSum - printedSub) < Math.abs(itemsSum - printedGrand) ? printedSub : printedGrand;
+  const totalDiff = targetRef > 0 ? Math.abs(itemsSum - targetRef) : 0;
+  const totalDiffPct = targetRef > 0 ? (totalDiff / targetRef) * 100 : 0;
+
+  const missingCount =
+    parsed.printed_item_count && parsed.printed_item_count > items.length
+      ? parsed.printed_item_count - items.length
+      : 0;
+
+  const needsSecondPass =
+    items.length === 0 ||
+    serialGaps.length > 0 ||
+    missingCount > 0 ||
+    badMathRows > 0 ||
+    totalDiffPct > 3;
+
+  // Higher score = better extraction quality
+  const qualityScore =
+    items.length * 10 - serialGaps.length * 40 - missingCount * 40 - badMathRows * 25 - totalDiffPct * 5;
+
+  return {
+    serialGaps,
+    missingCount,
+    badMathRows,
+    itemsSum,
+    totalDiff,
+    totalDiffPct,
+    needsSecondPass,
+    qualityScore
+  };
+}
+
+async function callGeminiOnce(
+  apiKey: string,
+  model: string,
+  files: FilePart[],
+  prompt: string,
+  temperature = 0.05
+): Promise<ParsedBillData> {
+  const parts: any[] = [{ text: prompt }];
+  for (const f of files) {
+    parts.push({
+      inline_data: {
+        mime_type: f.mimeType,
+        data: f.buffer.toString('base64')
+      }
+    });
+  }
+
+  const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
+  const aiResponse = await fetch(geminiUrl, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      contents: [{ parts }],
+      generationConfig: {
+        response_mime_type: 'application/json',
+        temperature
+      }
+    })
+  });
+
+  if (!aiResponse.ok) {
+    const errText = await aiResponse.text();
+    if (aiResponse.status === 400 || aiResponse.status === 401 || aiResponse.status === 403) {
+      throw new Error(`Invalid or unauthorized Gemini API key (${aiResponse.status})`);
+    }
+    throw new Error(`${model}: ${errText}`);
+  }
+
+  const aiJson: any = await aiResponse.json();
+  const rawText = aiJson.candidates?.[0]?.content?.parts?.[0]?.text;
+  if (!rawText) {
+    throw new Error(`${model}: Empty response`);
+  }
+
+  const cleaned = rawText
+    .replace(/^```json\s*/i, '')
+    .replace(/^```\s*/i, '')
+    .replace(/```$/i, '')
+    .trim();
+
+  const parsed = JSON.parse(cleaned);
+  if (!parsed || !Array.isArray(parsed.items)) {
+    throw new Error(`${model}: Missing items array in AI response`);
+  }
+
+  return parsed;
+}
+
 async function extractWithGemini(
   apiKey: string,
-  fileBuffer: Buffer,
-  mimeType: string
-): Promise<{ parsed: ParsedBillData; modelUsed: string }> {
-  const base64Image = fileBuffer.toString('base64');
-  const prompt = `You are a 99.9% accuracy OCR and automobile spare parts wholesale GST invoice extraction engine.
-Carefully inspect EVERY line of this supplier purchase bill / tax invoice image or PDF.
+  files: FilePart[]
+): Promise<{ parsed: ParsedBillData; modelUsed: string; passesRun: number }> {
+  const pass1Prompt = `You are a 99.9% accuracy OCR and automobile spare parts wholesale GST invoice extraction engine.
+Carefully inspect EVERY page and EVERY table row of this supplier purchase bill / tax invoice.
 
-CRITICAL ACCURACY RULES:
-1. Extract EVERY item row on the bill — never skip rows and never invent items not printed on the bill.
-2. Preserve exact OEM / Manufacturer Part Numbers (e.g. "0 242 135 515", "58510-1J000", "MND-102"). Look closely at 0 vs O, 1 vs 7 vs I, 5 vs S, 8 vs B. If no part code column exists, return "".
-3. Extract billed quantity accurately (integer or numeric, do not confuse HSN or pack size with quantity).
-4. Extract net purchase unit_rate (rate per piece before GST, after trade discount if applied) and exact line_total printed on the invoice row.
-5. Verify math internally: check whether quantity * unit_rate matches line_total and whether item totals reconcile with subtotal/grand_total.
-6. Provide ai_confidence (integer 0 to 100) for each item based on visual clarity and math consistency.
+STRICT ZERO-OMISSION RULES:
+1. Count every row using the printed serial number (sr_no: 1, 2, 3...) and record printed_item_count if visible in totals/footer. NEVER skip a single line item!
+2. Preserve exact OEM / Manufacturer Part Numbers (e.g. "0 242 135 515", "58510-1J000", "MND-102"). Distinguish 0 vs O, 1 vs 7 vs I, 5 vs S, 8 vs B carefully. If no part code column exists, return "".
+3. Distinguish Quantity (Qty / Billed Pcs) vs Free Qty vs Pack Size vs HSN code.
+4. Set unit_rate to the NET purchase rate per single piece (after trade discount if shown, before GST; or matching line_total / quantity). Record discount_percent separately too.
+5. Verify math on EVERY row: check quantity * net_rate matches line_total, and check sum(line_total) reconciles with subtotal / grand_total.
+6. Set ai_confidence (0..100) honestly per item.
 
-Return ONLY valid JSON (no markdown fences) matching this schema:
+Return ONLY valid JSON (no markdown fences) matching this exact schema:
 {
   "supplier_name": "string",
   "supplier_gst": "string or null",
   "invoice_number": "string",
   "invoice_date": "YYYY-MM-DD or null",
+  "printed_item_count": number or null,
   "subtotal": number,
   "tax_amount": number,
   "grand_total": number,
   "items": [
     {
+      "sr_no": number or null,
       "part_number": "string",
       "description": "string",
       "brand": "string or null",
@@ -96,58 +225,14 @@ Return ONLY valid JSON (no markdown fences) matching this schema:
 }`;
 
   let lastError = 'Gemini Vision request failed';
+  let workingModel = '';
+  let pass1Result: ParsedBillData | null = null;
 
   for (const model of GEMINI_MODELS) {
     try {
-      const geminiUrl = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${apiKey}`;
-      const aiResponse = await fetch(geminiUrl, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          contents: [
-            {
-              parts: [
-                { text: prompt },
-                { inline_data: { mime_type: mimeType, data: base64Image } }
-              ]
-            }
-          ],
-          generationConfig: {
-            response_mime_type: 'application/json',
-            temperature: 0.05
-          }
-        })
-      });
-
-      if (!aiResponse.ok) {
-        const errText = await aiResponse.text();
-        lastError = `${model}: ${errText}`;
-        if (aiResponse.status === 400 || aiResponse.status === 401 || aiResponse.status === 403) {
-          throw new Error(`Invalid or unauthorized Gemini API key (${aiResponse.status})`);
-        }
-        continue;
-      }
-
-      const aiJson: any = await aiResponse.json();
-      const rawText = aiJson.candidates?.[0]?.content?.parts?.[0]?.text;
-      if (!rawText) {
-        lastError = `${model}: Empty response`;
-        continue;
-      }
-
-      const cleaned = rawText
-        .replace(/^```json\s*/i, '')
-        .replace(/^```\s*/i, '')
-        .replace(/```$/i, '')
-        .trim();
-
-      const parsed = JSON.parse(cleaned);
-      if (!parsed || !Array.isArray(parsed.items)) {
-        lastError = `${model}: Missing items array in AI response`;
-        continue;
-      }
-
-      return { parsed, modelUsed: model };
+      pass1Result = await callGeminiOnce(apiKey, model, files, pass1Prompt, 0.05);
+      workingModel = model;
+      break;
     } catch (err: any) {
       lastError = err.message || lastError;
       if (lastError.includes('Invalid or unauthorized Gemini API key')) {
@@ -156,7 +241,141 @@ Return ONLY valid JSON (no markdown fences) matching this schema:
     }
   }
 
-  throw new Error(lastError);
+  if (!pass1Result) {
+    throw new Error(lastError);
+  }
+
+  const audit1 = evaluateExtractionAudit(pass1Result);
+  if (!audit1.needsSecondPass) {
+    return { parsed: pass1Result, modelUsed: workingModel, passesRun: 1 };
+  }
+
+  // Pass 2: Surgical Self-Audit & Missing Row Recovery
+  try {
+    const auditPrompt = `AUDIT & SELF-CORRECTION PASS (Target 99.9% Accuracy):
+In Pass 1, you extracted ${pass1Result.items.length} items with sum ₹${Math.round(audit1.itemsSum)}.
+Detected issues that MUST be checked against the invoice image(s):
+- Serial number gaps detected: ${audit1.serialGaps.length > 0 ? audit1.serialGaps.join(', ') : 'None'}
+- Missing rows vs printed count: ${audit1.missingCount}
+- Rows with Qty × Rate math mismatch: ${audit1.badMathRows}
+- Sum difference vs invoice total (₹${pass1Result.grand_total || pass1Result.subtotal}): ₹${Math.round(audit1.totalDiff)} (${audit1.totalDiffPct.toFixed(1)}%)
+
+Here is the Pass 1 extraction to audit line-by-line against the image(s):
+${JSON.stringify(pass1Result)}
+
+Re-read EVERY line of the invoice image(s) carefully from Sr. No. 1 to the last row.
+Recover any skipped items, fix any misread part codes, quantities, discounts, or rates so EVERY serial number and total reconciles accurately.
+Return ONLY the complete corrected JSON matching the exact schema.`;
+
+    const auditModel = workingModel.includes('2.5-flash') ? 'gemini-2.5-pro' : workingModel;
+    let pass2Result: ParsedBillData | null = null;
+
+    try {
+      pass2Result = await callGeminiOnce(apiKey, auditModel, files, auditPrompt, 0.0);
+    } catch {
+      pass2Result = await callGeminiOnce(apiKey, workingModel, files, auditPrompt, 0.0);
+    }
+
+    if (pass2Result) {
+      const audit2 = evaluateExtractionAudit(pass2Result);
+      if (audit2.qualityScore >= audit1.qualityScore) {
+        return { parsed: pass2Result, modelUsed: `${workingModel} + ${auditModel}`, passesRun: 2 };
+      }
+    }
+  } catch (auditErr) {
+    console.warn('Gemini Pass 2 audit non-fatal error:', auditErr);
+  }
+
+  return { parsed: pass1Result, modelUsed: workingModel, passesRun: 2 };
+}
+
+async function extractWithOpenAI(
+  apiKey: string,
+  files: FilePart[]
+): Promise<{ parsed: ParsedBillData; modelUsed: string; passesRun: number }> {
+  const content: any[] = [
+    {
+      type: 'text',
+      text: `Extract ALL items from this automobile spare parts supplier invoice into strict JSON with keys: supplier_name, supplier_gst, invoice_number, invoice_date (YYYY-MM-DD), printed_item_count, subtotal, tax_amount, grand_total, items ([{sr_no, part_number, description, brand, hsn_code, quantity, unit_rate, discount_percent, gst_percent, mrp, line_total, ai_confidence}]). Never skip any line.`
+    }
+  ];
+
+  for (const f of files) {
+    if (f.mimeType.startsWith('image/')) {
+      content.push({
+        type: 'image_url',
+        image_url: {
+          url: `data:${f.mimeType};base64,${f.buffer.toString('base64')}`,
+          detail: 'high'
+        }
+      });
+    }
+  }
+
+  const resp = await fetch('https://api.openai.com/v1/chat/completions', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${apiKey}`
+    },
+    body: JSON.stringify({
+      model: 'gpt-4o-mini',
+      response_format: { type: 'json_object' },
+      temperature: 0.05,
+      messages: [{ role: 'user', content }]
+    })
+  });
+
+  if (!resp.ok) {
+    throw new Error(`OpenAI Vision failed (${resp.status}): ${await resp.text()}`);
+  }
+
+  const json: any = await resp.json();
+  const parsed = JSON.parse(json.choices?.[0]?.message?.content || '{}');
+  if (!parsed || !Array.isArray(parsed.items)) {
+    throw new Error('OpenAI Vision returned invalid invoice JSON');
+  }
+  return { parsed, modelUsed: 'gpt-4o-mini', passesRun: 1 };
+}
+
+interface ColumnMap {
+  sr?: number;
+  part?: number;
+  desc?: number;
+  hsn?: number;
+  qty?: number;
+  rate?: number;
+  disc?: number;
+  gst?: number;
+  mrp?: number;
+  amount?: number;
+}
+
+function detectColumnHeaders(cells: string[]): ColumnMap | null {
+  const map: ColumnMap = {};
+  let hits = 0;
+  cells.forEach((raw, idx) => {
+    const c = raw.toLowerCase().trim();
+    if (/^(sr|sl|s\.?no|#)$/.test(c)) { map.sr = idx; hits++; }
+    else if (/(part\s*no|part\s*code|item\s*code|oem|sku|code)/.test(c)) { map.part = idx; hits++; }
+    else if (/(desc|particular|item\s*name|product|material)/.test(c)) { map.desc = idx; hits++; }
+    else if (/(hsn|sac)/.test(c)) { map.hsn = idx; hits++; }
+    else if (/(qty|qnty|quantity|pcs|nos)/.test(c)) { map.qty = idx; hits++; }
+    else if (/(mrp)/.test(c)) { map.mrp = idx; hits++; }
+    else if (/(rate|price|unit\s*price|basic)/.test(c) && !/gst|tax/.test(c)) { map.rate = idx; hits++; }
+    else if (/(disc)/.test(c)) { map.disc = idx; hits++; }
+    else if (/(gst|tax\s*%)/.test(c) && !/amt|amount|total|gstin/.test(c)) { map.gst = idx; hits++; }
+    else if (/(amount|amt|total|net\s*val|taxable)/.test(c)) { map.amount = idx; hits++; }
+  });
+  return hits >= 2 && (map.qty !== undefined || map.rate !== undefined || map.amount !== undefined) ? map : null;
+}
+
+function parseNumericToken(val?: string): number {
+  if (!val) return NaN;
+  const cleaned = val.replace(/[₹,\s]/g, '').replace(/(pcs|nos|pc|set|ltr|pkt|box|%|rs\.?)/gi, '').trim();
+  if (!cleaned) return NaN;
+  const num = Number(cleaned);
+  return isNaN(num) ? NaN : num;
 }
 
 function parseInvoiceFromRawText(rawText: string): ParsedBillData {
@@ -171,16 +390,17 @@ function parseInvoiceFromRawText(rawText: string): ParsedBillData {
   let supplierGst = '';
   let grandTotal = 0;
 
-  for (const line of lines.slice(0, 10)) {
-    const gstMatch = line.match(/\b([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1})\b/i);
-    if (gstMatch) supplierGst = gstMatch[1].toUpperCase();
+  for (const line of lines.slice(0, 18)) {
+    const cleanLine = line.replace(/\s*\|\s*/g, ' ');
+    const gstMatch = cleanLine.match(/\b([0-9]{2}[A-Z]{5}[0-9]{4}[A-Z]{1}[1-9A-Z]{1}Z[0-9A-Z]{1})\b/i);
+    if (gstMatch && !supplierGst) supplierGst = gstMatch[1].toUpperCase();
 
-    const invMatch = line.match(/(?:inv(?:oice)?|bill)\s*(?:no|num|#|:|\.)*\s*[:#\-]?\s*([A-Z0-9\-\/]{3,24})/i);
-    if (invMatch && !/date|total|amount|tax/i.test(invMatch[1])) {
+    const invMatch = cleanLine.match(/(?:inv(?:oice)?|bill)\s*(?:no|num|number|#|:|\.)*\s*[:#\-]?\s*([A-Z0-9\-\/]{3,28})/i);
+    if (invMatch && !/date|total|amount|tax|gst/i.test(invMatch[1])) {
       invoiceNumber = invMatch[1].toUpperCase();
     }
 
-    const dateMatch = line.match(/\b(\d{4}[-\/]\d{2}[-\/]\d{2}|\d{2}[-\/]\d{2}[-\/]\d{4})\b/);
+    const dateMatch = cleanLine.match(/\b(\d{4}[-\/]\d{2}[-\/]\d{2}|\d{2}[-\/]\d{2}[-\/]\d{4})\b/);
     if (dateMatch) {
       const d = dateMatch[1];
       if (/^\d{2}[-\/]\d{2}[-\/]\d{4}$/.test(d)) {
@@ -193,63 +413,123 @@ function parseInvoiceFromRawText(rawText: string): ParsedBillData {
 
     if (
       supplierName === 'Wholesale Auto Supplier' &&
-      line.length >= 4 &&
-      !/invoice|tax|bill|gstin|date|page|qty|rate|amount|sl\s*no/i.test(line)
+      cleanLine.length >= 4 &&
+      !/tax\s*invoice|invoice|bill|gstin|date|page|qty|rate|amount|sl\s*no|sr\.?\s*no|buyer|consignee|original/i.test(cleanLine)
     ) {
-      supplierName = line.replace(/[^a-zA-Z0-9\s&\.\-]/g, '').trim().slice(0, 60) || supplierName;
+      supplierName = cleanLine.replace(/[^a-zA-Z0-9\s&\.\-]/g, '').trim().slice(0, 65) || supplierName;
     }
   }
 
   for (const line of lines) {
-    const totMatch = line.match(/(?:grand\s*total|net\s*amount|bill\s*amount|invoice\s*total)\s*[:=\-]?\s*(?:rs\.?|₹)?\s*([0-9,]+(?:\.[0-9]{1,2})?)/i);
+    const cleanLine = line.replace(/\s*\|\s*/g, ' ');
+    const totMatch = cleanLine.match(/(?:grand\s*total|net\s*payable|net\s*amount|bill\s*amount|invoice\s*total|total\s*amount)\s*[:=\-]?\s*(?:rs\.?|₹)?\s*([0-9,]+(?:\.[0-9]{1,2})?)/i);
     if (totMatch) {
-      grandTotal = parseFloat(totMatch[1].replace(/,/g, '')) || grandTotal;
+      const parsed = parseFloat(totMatch[1].replace(/,/g, ''));
+      if (parsed > 0) grandTotal = parsed;
     }
   }
 
   const parsedItems: ParsedBillItem[] = [];
-  const skipRegex = /^(sr|sl|s\.no|item|part|description|particulars|hsn|gst|subtotal|cgst|sgst|igst|grand\s*total|total|round\s*off|thank|terms|authorized)/i;
+  const skipRegex = /^(sr\.?\s*no|sl\.?\s*no|s\.no|item\s*name|part\s*no|description|particulars|hsn|gstin|sub\s*total|cgst|sgst|igst|grand\s*total|round\s*off|bank\s*details|terms|authorized|declaration|e\.?\s*&\s*o\.?e)/i;
+
+  let activeHeaders: ColumnMap | null = null;
 
   for (const line of lines) {
+    const delimited = line.split(/\s*[|\t,]\s*/).filter((c) => c !== '');
+    if (delimited.length >= 3) {
+      const detected = detectColumnHeaders(delimited);
+      if (detected) {
+        activeHeaders = detected;
+        continue;
+      }
+    }
+
     if (skipRegex.test(line)) continue;
 
-    // CSV / TSV / Pipe format: part_number, description, qty, rate [, total]
-    const delimited = line.split(/\s*[,\t|]\s*/);
+    // 1) Header-guided multi-column parsing (PDF vector rows & structured tables)
+    if (activeHeaders && delimited.length >= 4) {
+      const srVal = activeHeaders.sr !== undefined ? parseNumericToken(delimited[activeHeaders.sr]) : NaN;
+      const qtyVal = activeHeaders.qty !== undefined ? parseNumericToken(delimited[activeHeaders.qty]) : NaN;
+      const rateVal = activeHeaders.rate !== undefined ? parseNumericToken(delimited[activeHeaders.rate]) : NaN;
+      const discVal = activeHeaders.disc !== undefined ? parseNumericToken(delimited[activeHeaders.disc]) : 0;
+      const gstVal = activeHeaders.gst !== undefined ? parseNumericToken(delimited[activeHeaders.gst]) : 18;
+      const mrpVal = activeHeaders.mrp !== undefined ? parseNumericToken(delimited[activeHeaders.mrp]) : NaN;
+      const amtVal = activeHeaders.amount !== undefined ? parseNumericToken(delimited[activeHeaders.amount]) : NaN;
+      const hsnCell = activeHeaders.hsn !== undefined ? delimited[activeHeaders.hsn]?.trim() : '';
+      const partCell = activeHeaders.part !== undefined ? delimited[activeHeaders.part]?.trim() : '';
+      const descCell = activeHeaders.desc !== undefined ? delimited[activeHeaders.desc]?.trim() : '';
+
+      const effectiveQty = !isNaN(qtyVal) && qtyVal > 0 ? Math.round(qtyVal) : 1;
+      const effectiveRate = !isNaN(rateVal) && rateVal > 0
+        ? rateVal
+        : !isNaN(amtVal) && effectiveQty > 0
+        ? amtVal / effectiveQty
+        : NaN;
+
+      if (!isNaN(effectiveRate) && effectiveRate > 0 && (descCell || partCell)) {
+        const netRate = !isNaN(discVal) && discVal > 0 && discVal < 90
+          ? Math.round(effectiveRate * (1 - discVal / 100) * 100) / 100
+          : effectiveRate;
+        const lineTotal = !isNaN(amtVal) && amtVal > 0 ? amtVal : Math.round(effectiveQty * netRate * 100) / 100;
+
+        parsedItems.push({
+          sr_no: !isNaN(srVal) && srVal > 0 ? Math.round(srVal) : null,
+          part_number: partCell.toUpperCase(),
+          description: (descCell || partCell).toUpperCase(),
+          hsn_code: /^\d{4,8}$/.test(hsnCell || '') ? hsnCell : undefined,
+          quantity: effectiveQty,
+          unit_rate: netRate,
+          discount_percent: !isNaN(discVal) ? discVal : 0,
+          gst_percent: !isNaN(gstVal) && gstVal <= 40 ? gstVal : 18,
+          mrp: !isNaN(mrpVal) && mrpVal > 0 ? mrpVal : null,
+          line_total: lineTotal,
+          ai_confidence: 98
+        });
+        continue;
+      }
+    }
+
+    // 2) Delimited table row (CSV / TSV / Pipe without matched header)
     if (delimited.length >= 3) {
-      const nums = delimited.map((c) => Number(c.replace(/[₹,]/g, '').trim()));
+      const nums = delimited.map((c) => parseNumericToken(c));
       const lastIdx = delimited.length - 1;
       if (!isNaN(nums[lastIdx]) && !isNaN(nums[lastIdx - 1])) {
         if (delimited.length >= 4 && !isNaN(nums[lastIdx - 2]) && nums[lastIdx - 2] > 0) {
-          // Format with qty, rate, total OR desc, qty, rate
           const qty = nums[lastIdx - 2];
           const rate = nums[lastIdx - 1];
           const tot = nums[lastIdx];
-          const looksLikeLineTotal = Math.abs(qty * rate - tot) <= Math.max(5, tot * 0.25);
-          if (looksLikeLineTotal) {
-            const partNo = delimited.length >= 5 ? delimited[0].trim() : '';
-            const desc = (delimited.length >= 5 ? delimited.slice(1, lastIdx - 2) : delimited.slice(0, lastIdx - 2)).join(' ').trim();
+          if (Math.abs(qty * rate - tot) <= Math.max(5, tot * 0.3)) {
+            const firstIsSr = !isNaN(nums[0]) && nums[0] > 0 && nums[0] < 500;
+            const startIdx = firstIsSr ? 1 : 0;
+            const remainingText = delimited.slice(startIdx, lastIdx - 2).filter((c) => !/^\d{4,8}$/.test(c));
+            const partNo = remainingText.length >= 2 && /[0-9]/.test(remainingText[0]) ? remainingText[0].trim() : '';
+            const desc = (partNo ? remainingText.slice(1) : remainingText).join(' ').trim();
             if (desc) {
               parsedItems.push({
-                part_number: partNo,
+                sr_no: firstIsSr ? Math.round(nums[0]) : null,
+                part_number: partNo.toUpperCase(),
                 description: desc.toUpperCase(),
                 quantity: Math.max(1, Math.round(qty)),
                 unit_rate: rate,
                 line_total: tot,
-                ai_confidence: 95
+                ai_confidence: 96
               });
               continue;
             }
           }
         }
-        // Fallback 3-col: [part,] desc, qty, rate
         const qty = nums[lastIdx - 1];
         const rate = nums[lastIdx];
-        if (qty > 0 && rate > 0) {
-          const partNo = delimited.length >= 4 ? delimited[0].trim() : '';
-          const desc = (delimited.length >= 4 ? delimited.slice(1, lastIdx - 1) : delimited.slice(0, lastIdx - 1)).join(' ').trim();
+        if (qty > 0 && qty < 5000 && rate > 0) {
+          const firstIsSr = !isNaN(nums[0]) && nums[0] > 0 && nums[0] < 500;
+          const startIdx = firstIsSr ? 1 : 0;
+          const textCols = delimited.slice(startIdx, lastIdx - 1).filter((c) => !/^\d{4,8}$/.test(c));
+          const partNo = textCols.length >= 2 && /[0-9]/.test(textCols[0]) ? textCols[0].trim() : '';
+          const desc = (partNo ? textCols.slice(1) : textCols).join(' ').trim();
           if (desc) {
             parsedItems.push({
-              part_number: partNo,
+              sr_no: firstIsSr ? Math.round(nums[0]) : null,
+              part_number: partNo.toUpperCase(),
               description: desc.toUpperCase(),
               quantity: Math.max(1, Math.round(qty)),
               unit_rate: rate,
@@ -262,27 +542,30 @@ function parseInvoiceFromRawText(rawText: string): ParsedBillData {
       }
     }
 
-    // OCR / Free-text row ending with numbers: [optional sl] [optional part code] <description> <qty> [pcs] <rate> [<total>]
-    const rowMatch = line.match(
-      /^(?:\d{1,3}[\.\)]\s+)?([A-Z0-9][A-Z0-9\-]{3,20}\s+)?(.+?)\s+(\d+(?:\.\d+)?)\s*(?:pcs|nos|pc|set|ltr|pkt|box)?\s+(?:rs\.?|₹)?(\d+(?:,\d{3})*(?:\.\d{1,2})?)(?:\s+(?:rs\.?|₹)?(\d+(?:,\d{3})*(?:\.\d{1,2})?))?$/i
+    // 3) Free-text OCR row fallback: [sr] [part] <description> [hsn] <qty> [unit] <rate> [<total>]
+    const cleanTextRow = line.replace(/\s*\|\s*/g, ' ');
+    const rowMatch = cleanTextRow.match(
+      /^(?:(\d{1,3})[\.\)\s]+)?([A-Z0-9][A-Z0-9\-]{3,20}\s+)?(.+?)(?:\s+\d{4,8})?\s+(\d+(?:\.\d+)?)\s*(?:pcs|nos|pc|set|ltr|pkt|box)?\s+(?:rs\.?|₹)?(\d+(?:,\d{3})*(?:\.\d{1,2})?)(?:\s+(?:rs\.?|₹)?(\d+(?:,\d{3})*(?:\.\d{1,2})?))?$/i
     );
     if (rowMatch) {
-      const partCandidate = (rowMatch[1] || '').trim();
-      const desc = (rowMatch[2] || '').trim();
-      const qty = parseFloat(rowMatch[3]);
-      const n1 = parseFloat(rowMatch[4].replace(/,/g, ''));
-      const n2 = rowMatch[5] ? parseFloat(rowMatch[5].replace(/,/g, '')) : null;
+      const srNo = rowMatch[1] ? parseInt(rowMatch[1], 10) : null;
+      const partCandidate = (rowMatch[2] || '').trim();
+      const desc = (rowMatch[3] || '').trim();
+      const qty = parseFloat(rowMatch[4]);
+      const n1 = parseFloat(rowMatch[5].replace(/,/g, ''));
+      const n2 = rowMatch[6] ? parseFloat(rowMatch[6].replace(/,/g, '')) : null;
 
       if (desc.length >= 3 && qty > 0 && qty < 5000 && n1 > 0) {
         const unitRate = n1;
-        const lineTotal = n2 && n2 >= unitRate * qty * 0.6 ? n2 : qty * unitRate;
+        const lineTotal = n2 && n2 >= unitRate * qty * 0.5 ? n2 : qty * unitRate;
         parsedItems.push({
+          sr_no: srNo,
           part_number: /\d/.test(partCandidate) ? partCandidate.toUpperCase() : '',
           description: desc.toUpperCase(),
           quantity: Math.max(1, Math.round(qty)),
           unit_rate: unitRate,
           line_total: lineTotal,
-          ai_confidence: 86
+          ai_confidence: 88
         });
       }
     }
@@ -304,49 +587,71 @@ function parseInvoiceFromRawText(rawText: string): ParsedBillData {
 
 export const scanPurchaseBill = async (req: Request, res: Response) => {
   try {
-    let fileBuffer: Buffer | null = null;
-    let mimeType = 'image/jpeg';
+    const files: FilePart[] = [];
+    const reqFiles = (req as any).files;
 
     if (req.file) {
-      fileBuffer = req.file.buffer;
-      mimeType = req.file.mimetype;
+      files.push({ buffer: req.file.buffer, mimeType: req.file.mimetype });
+    } else if (reqFiles) {
+      if (Array.isArray(reqFiles.billFile)) {
+        for (const f of reqFiles.billFile) files.push({ buffer: f.buffer, mimeType: f.mimetype });
+      }
+      if (Array.isArray(reqFiles.billFiles)) {
+        for (const f of reqFiles.billFiles) files.push({ buffer: f.buffer, mimeType: f.mimetype });
+      }
     } else if (req.body.imageBase64) {
       const base64Data = req.body.imageBase64.replace(/^data:[^;]+;base64,/, '');
-      fileBuffer = Buffer.from(base64Data, 'base64');
-      mimeType = req.body.mimeType || 'image/jpeg';
+      files.push({
+        buffer: Buffer.from(base64Data, 'base64'),
+        mimeType: req.body.mimeType || 'image/jpeg'
+      });
     }
 
     const rawText = typeof req.body.rawText === 'string' ? req.body.rawText.trim() : '';
-    const apiKey = ((req.headers['x-gemini-api-key'] as string) || process.env.GEMINI_API_KEY || '').trim();
+    const sourceHint = typeof req.body.sourceHint === 'string' ? req.body.sourceHint.trim() : '';
+    const geminiKey = ((req.headers['x-gemini-api-key'] as string) || process.env.GEMINI_API_KEY || '').trim();
+    const openAiKey = ((req.headers['x-openai-api-key'] as string) || process.env.OPENAI_API_KEY || '').trim();
     const isDemo = req.body.isDemo === true || req.body.isDemo === 'true';
     const requestedLocationId = req.body.location_id ? Number(req.body.location_id) : null;
 
     let parsedData: ParsedBillData;
     let scanEngine = 'demo';
+    let passesRun = 1;
 
     if (isDemo) {
       parsedData = getSampleAutoPartsInvoice();
       scanEngine = 'sample-demo';
-    } else if (fileBuffer && apiKey) {
-      const { parsed, modelUsed } = await extractWithGemini(apiKey, fileBuffer, mimeType);
-      parsedData = parsed;
-      scanEngine = `gemini-vision (${modelUsed})`;
+    } else if (files.length > 0 && geminiKey) {
+      const result = await extractWithGemini(geminiKey, files);
+      parsedData = result.parsed;
+      passesRun = result.passesRun;
+      scanEngine = `gemini-vision (${result.modelUsed}, ${passesRun}-pass audit)`;
+    } else if (files.length > 0 && openAiKey) {
+      const result = await extractWithOpenAI(openAiKey, files);
+      parsedData = result.parsed;
+      passesRun = result.passesRun;
+      scanEngine = `openai-vision (${result.modelUsed})`;
     } else if (rawText) {
       parsedData = parseInvoiceFromRawText(rawText);
       if (parsedData.items.length === 0) {
         return res.status(400).json({
           error:
-            'Could not detect itemized rows from the scanned text. Please configure a free Gemini Vision API key for 99% accuracy on photo/PDF bills, or paste lines as: PartCode, Item Name, Qty, Rate.'
+            'Could not detect itemized rows from the scanned text. Add a Gemini API key for 99% AI Vision accuracy on any bill photo, or paste rows as: PartCode, Item Name, Qty, Rate.'
         });
       }
-      scanEngine = fileBuffer ? 'ocr-text-fallback' : 'structured-text-parser';
-    } else if (fileBuffer && !apiKey) {
+      scanEngine =
+        sourceHint === 'pdf-vector'
+          ? 'pdf-vector-table (exact digital text)'
+          : sourceHint === 'ocr-enhanced'
+          ? 'ocr-enhanced-table'
+          : 'structured-text-parser';
+    } else if (files.length > 0 && !geminiKey && !openAiKey) {
       return res.status(400).json({
         error:
-          'Gemini Vision API key is not configured and no OCR text was supplied. Enter your free Gemini API key in the Bill Scanner setup for 99% automatic accuracy.'
+          'No AI Vision API key configured (GEMINI_API_KEY / OPENAI_API_KEY). Triggering client OCR/PDF fallback or add your free Gemini key for 99% vision accuracy.'
       });
     } else {
-      return res.status(400).json({ error: 'Please upload a bill image/PDF, paste bill text, or run the sample bill.' });
+      return res.status(400).json({ error: 'Please upload bill image/PDF, paste bill text, or run the sample bill.' });
     }
 
     const locations = await prisma.location.findMany({ orderBy: { id: 'asc' } });
@@ -357,6 +662,7 @@ export const scanPurchaseBill = async (req: Request, res: Response) => {
       include: { inventory: true, category: true }
     });
 
+    const auditStats = evaluateExtractionAudit(parsedData);
     let computedItemsTotal = 0;
 
     const matchedItems = (parsedData.items || []).map((item, index) => {
@@ -367,7 +673,6 @@ export const scanPurchaseBill = async (req: Request, res: Response) => {
       let matchConfidence = 0;
       let matchReason = 'New Part (Will Be Created)';
 
-      // Tier 1: Exact Part Code / OEM / Barcode / SKU match (99-100%)
       if (cleanPart.length >= 2) {
         matched = existingProducts.find((p) => {
           const candidates = [p.code, p.oem_number, p.barcode, p.sku].map(normalizeCode).filter(Boolean);
@@ -379,7 +684,6 @@ export const scanPurchaseBill = async (req: Request, res: Response) => {
         }
       }
 
-      // Tier 2: Partial / Prefix Part Code match (95%)
       if (!matched && cleanPart.length >= 5) {
         matched = existingProducts.find((p) => {
           const candidates = [p.code, p.oem_number, p.barcode].map(normalizeCode).filter((c) => c.length >= 5);
@@ -391,7 +695,6 @@ export const scanPurchaseBill = async (req: Request, res: Response) => {
         }
       }
 
-      // Tier 3: Exact Name match (96%)
       if (!matched && cleanDesc) {
         matched = existingProducts.find((p) => p.name.trim().toLowerCase() === cleanDesc);
         if (matched) {
@@ -400,7 +703,6 @@ export const scanPurchaseBill = async (req: Request, res: Response) => {
         }
       }
 
-      // Tier 4: High Token Overlap Description match (>= 0.72 similarity)
       const scoredCandidates = cleanDesc
         ? existingProducts
             .map((p) => {
@@ -419,8 +721,12 @@ export const scanPurchaseBill = async (req: Request, res: Response) => {
       }
 
       const qty = Math.max(1, Number(item.quantity) || 1);
-      const unitRate = Number(item.unit_rate) || (item.line_total ? item.line_total / qty : 0);
-      const lineTotal = Number(item.line_total) || qty * unitRate;
+      const rawRate = Number(item.unit_rate) || (item.line_total ? item.line_total / qty : 0);
+      const disc = Number(item.discount_percent) || 0;
+      const lineTotal = Number(item.line_total) || qty * rawRate * (1 - disc / 100);
+      const effectiveRate = lineTotal > 0 && qty > 0 && Math.abs(qty * rawRate - lineTotal) > Math.max(2, lineTotal * 0.03)
+        ? Math.round((lineTotal / qty) * 100) / 100
+        : rawRate;
       computedItemsTotal += lineTotal;
 
       const branchInv = matched?.inventory?.find((inv) => inv.location_id === targetLocation.id);
@@ -428,15 +734,15 @@ export const scanPurchaseBill = async (req: Request, res: Response) => {
       const totalAllBranchesStock = matched?.inventory?.reduce((acc, inv) => acc + inv.quantity, 0) || 0;
 
       let suggestedSellingPrice = matched?.selling_price || 0;
-      if (item.mrp && item.mrp > unitRate) {
+      if (item.mrp && item.mrp > effectiveRate) {
         suggestedSellingPrice = item.mrp;
-      } else if (!suggestedSellingPrice || suggestedSellingPrice <= unitRate) {
-        suggestedSellingPrice = Math.round(unitRate * 1.25);
+      } else if (!suggestedSellingPrice || suggestedSellingPrice <= effectiveRate) {
+        suggestedSellingPrice = Math.round(effectiveRate * 1.25);
       }
 
-      const expectedLine = qty * unitRate;
-      const mathOk = unitRate > 0 && Math.abs(expectedLine - lineTotal) <= Math.max(2, lineTotal * 0.03);
-      const rawAiConf = Number(item.ai_confidence) || (scanEngine.startsWith('gemini') ? 98 : 88);
+      const expectedLine = qty * effectiveRate;
+      const mathOk = effectiveRate > 0 && Math.abs(expectedLine - lineTotal) <= Math.max(3, lineTotal * 0.04);
+      const rawAiConf = Number(item.ai_confidence) || (scanEngine.includes('vision') || scanEngine.includes('pdf-vector') ? 99 : 88);
       const overallConfidence = Math.max(
         50,
         Math.min(100, Math.round((matched ? Math.max(rawAiConf, matchConfidence) : rawAiConf) - (mathOk ? 0 : 8)))
@@ -455,12 +761,14 @@ export const scanPurchaseBill = async (req: Request, res: Response) => {
 
       return {
         temp_id: index + 1,
+        sr_no: item.sr_no || index + 1,
         part_number: (item.part_number || '').trim() || matched?.code || `PART-${Date.now().toString().slice(-4)}-${index + 1}`,
         description: (item.description || matched?.name || 'Automobile Spare Part').trim().toUpperCase(),
         brand: item.brand || matched?.brand || 'Standard',
         hsn_code: item.hsn_code || matched?.hsn_code || '8708',
         quantity: qty,
-        purchase_rate: Math.round(unitRate * 100) / 100,
+        purchase_rate: Math.round(effectiveRate * 100) / 100,
+        discount_percent: disc,
         gst_percent: Number(item.gst_percent ?? 18),
         mrp: item.mrp || null,
         selling_price: suggestedSellingPrice,
@@ -481,6 +789,9 @@ export const scanPurchaseBill = async (req: Request, res: Response) => {
 
     const grandTotal = Number(parsedData.grand_total) || computedItemsTotal;
     const isMathVerified = Math.abs(computedItemsTotal - grandTotal) <= Math.max(5, grandTotal * 0.02);
+    const avgConfidence = matchedItems.length > 0
+      ? Math.round(matchedItems.reduce((s, it) => s + it.match_confidence, 0) / matchedItems.length)
+      : 0;
 
     return res.json({
       success: true,
@@ -495,6 +806,13 @@ export const scanPurchaseBill = async (req: Request, res: Response) => {
       computed_total: Math.round(computedItemsTotal * 100) / 100,
       is_math_verified: isMathVerified,
       items_count: matchedItems.length,
+      audit_report: {
+        passes_run: passesRun,
+        serial_gaps: auditStats.serialGaps,
+        missing_count: auditStats.missingCount,
+        bad_math_rows: auditStats.badMathRows,
+        avg_confidence: avgConfidence
+      },
       items: matchedItems
     });
   } catch (error: any) {
@@ -757,11 +1075,13 @@ function getSampleAutoPartsInvoice(): ParsedBillData {
     supplier_gst: '27AABCN1234F1Z8',
     invoice_number: `NAS-2026-${Math.floor(1000 + Math.random() * 9000)}`,
     invoice_date: new Date().toISOString().split('T')[0],
+    printed_item_count: 3,
     subtotal: 10220,
     tax_amount: 0,
     grand_total: 10220,
     items: [
       {
+        sr_no: 1,
         part_number: '0 242 135 515',
         description: 'BOSCH SPARK PLUG NICKEL (SET OF 4)',
         brand: 'Bosch',
@@ -774,6 +1094,7 @@ function getSampleAutoPartsInvoice(): ParsedBillData {
         ai_confidence: 99
       },
       {
+        sr_no: 2,
         part_number: 'CASTROL-GTX-15W40-3L',
         description: 'CASTROL GTX ESSENTIAL 15W-40 DIESEL ENGINE OIL 3.5L',
         brand: 'Castrol',
@@ -786,6 +1107,7 @@ function getSampleAutoPartsInvoice(): ParsedBillData {
         ai_confidence: 99
       },
       {
+        sr_no: 3,
         part_number: '58510-1J000',
         description: 'HYUNDAI i20 BRAKE MASTER CYLINDER ASSY',
         brand: 'Hyundai OEM',

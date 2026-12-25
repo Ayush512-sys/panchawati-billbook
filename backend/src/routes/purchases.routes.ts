@@ -26,8 +26,16 @@ router.get('/bills', authenticate, async (req, res) => {
   }
 });
 
-// AI Inward Bill Scanner - upload file or base64
-router.post('/scan-bill', authenticate, upload.single('billFile'), scanPurchaseBill);
+// AI Inward Bill Scanner - upload single/multiple bill files, base64, or extracted PDF/OCR text
+router.post(
+  '/scan-bill',
+  authenticate,
+  upload.fields([
+    { name: 'billFile', maxCount: 1 },
+    { name: 'billFiles', maxCount: 8 }
+  ]),
+  scanPurchaseBill
+);
 
 // Commit confirmed inward stock items
 router.post('/commit-inward-stock', authenticate, commitInwardStock);
